@@ -32,7 +32,6 @@ GRANT SELECT ON api_v1_platform.config_admin TO role_admin, tenant_admin, super_
 GRANT SELECT ON api_v1_platform.v_user_list TO authenticated;
 GRANT SELECT ON api_v1_platform.v_role_list TO authenticated;
 GRANT SELECT ON api_v1_platform.v_dept_list TO authenticated;
-GRANT SELECT ON api_v1_platform.v_system_stats TO authenticated;
 GRANT SELECT ON api_v1_platform.v_user_role_detail TO authenticated;
 -- 2026-11-22 收口（citywalk 扫描 D 组「执行建议3」排查）：系统统计面板为管理端
 -- 数据（计数已按超管/本租户口径谓词化，见 v_system_stats*.sql），不再授 C 端角色
@@ -136,11 +135,14 @@ REVOKE SELECT ON api_v1_platform.audit_log
     FROM authenticated, role_guest, role_editor;
 REVOKE SELECT ON platform.audit_log FROM authenticated, role_guest, role_editor;
 -- 连带收口：v_audit_log_timeline（invoker）与 SECURITY INVOKER RPC get_audit_log_timeline
--- 的行级边界同为本基表——基表收权后该链路对非管理员必然 42501，显式收权使语义
+-- 的行级边界同为本基表，search_audit_log（SECURITY INVOKER）依赖管理员-only 的
+-- v_audit_log_detail——基表/视图收权后这些链路对非管理员必然 42501，显式收权使语义
 -- 一致（audit 系数据全量对齐管理员-only；99_revoke_public 先行批量授权，此处终态收口）
 REVOKE SELECT ON api_v1_platform.v_audit_log_timeline
     FROM authenticated, role_guest, role_editor;
 REVOKE EXECUTE ON FUNCTION api_v1_platform.get_audit_log_timeline(timestamp, timestamp, INTEGER)
+    FROM authenticated, role_guest, role_editor;
+REVOKE EXECUTE ON FUNCTION api_v1_platform.search_audit_log(text, text, text, timestamptz, timestamptz, int, int)
     FROM authenticated, role_guest, role_editor;
 
 -- 6) 2026-11-22（「执行建议3」同模式排查）：系统统计面板收归管理员（见 3.2 段注释）

@@ -16,7 +16,14 @@ SELECT
     d.created_at,
     d.updated_at,
     d.deleted_at,
-    (SELECT COUNT(*) FROM api_v1_platform.users u WHERE u.dept_id = d.id AND u.deleted_at IS NULL) AS user_count
+    -- 2026-12-04 修复（P0-1b）：api_v1_platform.users 已 invoker 化并收归管理员，
+    -- 此处直接按视图 owner 身份统计基表计数（仅暴露部门人数，不经 invoker 视图链）
+    (SELECT COUNT(*)
+     FROM platform.user_profile p
+     JOIN platform.users u ON u.id = p.user_id
+     WHERE p.dept_id = d.id
+       AND u.tenant_id = d.tenant_id
+       AND p.deleted_at IS NULL) AS user_count
 FROM platform.department d
 LEFT JOIN platform.organizations o ON d.organization_id = o.id
 LEFT JOIN platform.tenants t ON d.tenant_id = t.id
