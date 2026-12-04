@@ -206,7 +206,6 @@
       btn.className = 'cw-surface-btn';
       btn.setAttribute('data-surface', s);
       btn.addEventListener('click', function () {
-        if (activeSurface === s) return;
         activeSurface = s;
         try { window.localStorage.setItem(STORAGE_KEY, s); } catch (e) {}
         applySurface(activeProfile, activeSurface);
@@ -274,6 +273,21 @@
           }
         }
         return req;
+      },
+      responseInterceptor: function (res) {
+        var p = profileFromUrl(res && res.url);
+        if (p) {
+          activeProfile = p;
+          if (res.obj && typeof res.obj === 'object') {
+            specCache[p] = res.obj;
+          }
+          // 当通过顶部模块下拉框切换到新模块时，待 DownloadUrl 插件写入原始 spec 后立即套用当前视角与计数
+          setTimeout(function () {
+            ensureSurfaceBar();
+            applySurface(p, activeSurface);
+          }, 30);
+        }
+        return res;
       },
       onComplete: function () {
         ensureSurfaceBar();
