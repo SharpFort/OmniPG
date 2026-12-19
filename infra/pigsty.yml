@@ -99,24 +99,83 @@ all:
             address: ::1/128
             method: scram-sha-256
             comment: 'local IPv6'
+          # Windows→WSL 转发 / Docker Desktop host.docker.internal。
+          # WSL2 NAT 网段每次重启在 172.16.0.0/12 内重新分配（2026-12-19 实测 172.21.112.1），
+          # 不能写死旧 /16，否则 app-logto 的 db seed 会 "no pg_hba.conf entry" 无限重启。
+          # 仅按 S-G3 角色白名单放行（SCRAM），postgres 等超管仍仅本地 peer。
           - type: host
             database: all
-            user: all
-            address: 172.17.0.0/16
+            user: logto
+            address: 172.16.0.0/12
             method: scram-sha-256
-            comment: 'Docker bridge'
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
           - type: host
             database: all
-            user: all
-            address: 172.20.0.0/16
+            user: logto_tenant_app_db_default
+            address: 172.16.0.0/12
             method: scram-sha-256
-            comment: 'Docker app-net'
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
           - type: host
             database: all
-            user: all
-            address: 10.0.0.0/8
+            user: logto_tenant_app_db_admin
+            address: 172.16.0.0/12
             method: scram-sha-256
-            comment: '内网 (Phase 2 过渡网段，落地时按最小权限收窄为具体网段/主机，2026-08-20 决策)'
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
+          - type: host
+            database: all
+            user: authenticator
+            address: 172.16.0.0/12
+            method: scram-sha-256
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
+          - type: host
+            database: all
+            user: app_owner
+            address: 172.16.0.0/12
+            method: scram-sha-256
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
+          - type: host
+            database: all
+            user: mcp_admin
+            address: 172.16.0.0/12
+            method: scram-sha-256
+            comment: 'WSL NAT / Docker host gateway (role whitelist)'
+          # Docker Desktop host.docker.internal 网段（同角色白名单）
+          - type: host
+            database: all
+            user: logto
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+          - type: host
+            database: all
+            user: logto_tenant_app_db_default
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+          - type: host
+            database: all
+            user: logto_tenant_app_db_admin
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+          - type: host
+            database: all
+            user: authenticator
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+          - type: host
+            database: all
+            user: app_owner
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+          - type: host
+            database: all
+            user: mcp_admin
+            address: 192.168.65.0/24
+            method: scram-sha-256
+            comment: 'Docker Desktop host.docker.internal (role whitelist)'
 
     infra:
       hosts:

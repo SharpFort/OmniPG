@@ -45,6 +45,19 @@ if (-not ($wslIp -as [System.Net.IPAddress])) {
 }
 Write-Host "WSL2 IP: $wslIp"
 
+# WSL mirrored networking: portproxy is NOT needed and is harmful here. A
+# Windows-side listener on 5432/6432/3080 shares the port with WSL, so the
+# WSL services fail with "Address already in use" (observed 2026-12-14).
+& wsl -d Ubuntu-26.04 -u root -- sh -c 'test "$(wslinfo --networking-mode 2>/dev/null)" = mirrored'
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "WSL networkingMode=mirrored: removing legacy portproxy rules (not needed)"
+    foreach ($port in 5432,5433,6432,3080) {
+        netsh interface portproxy delete v4tov4 listenport=$port listenaddress=0.0.0.0 | Out-Null
+    }
+    netsh interface portproxy show all
+    exit 0
+}
+
 $failed = 0
 foreach ($port in $Ports) {
     # 清除旧规则（IP 漂移后旧规则指向过期地址）
