@@ -4,7 +4,7 @@
 -- 来源: 20260707000017_audit_session_monitoring.sql（T9 改造）
 
 DROP VIEW IF EXISTS api_v1_platform.v_system_stats_realtime CASCADE;
-CREATE OR REPLACE VIEW api_v1_platform.v_system_stats_realtime AS
+CREATE OR REPLACE VIEW api_v1_platform.v_system_stats_realtime WITH (security_invoker = true) AS
 SELECT
     NULL::bigint AS online_users,          -- D12: 会话管理交 Logto，无 DB 来源
     NULL::bigint AS blacklisted_tokens,    -- D12: 吊销交 Logto，无 DB 黑名单
@@ -17,4 +17,5 @@ SELECT
              OR (tenant_id = current_logto_tenant_id_strict()
                  AND organization_id = current_organization_id()))) AS audit_24h,
     now() AS stats_time;
+ALTER VIEW api_v1_platform.v_system_stats_realtime SET (security_invoker = true);
 COMMENT ON VIEW api_v1_platform.v_system_stats_realtime IS '实时系统统计视图（T9: 会话/黑名单计数置 NULL，Logto 接管；035: last_cleanup_time 改指 cleanup-old-audit-logs；2026-11-22: audit_24h 计数谓词化+授权收归管理员）';

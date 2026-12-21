@@ -3,7 +3,7 @@
 
 DROP VIEW IF EXISTS api_v1_platform.organization_role CASCADE;
 DROP VIEW IF EXISTS api_v1_platform.tenant_role CASCADE;
-CREATE OR REPLACE VIEW api_v1_platform.tenant_role AS
+CREATE OR REPLACE VIEW api_v1_platform.tenant_role WITH (security_invoker = true) AS
 SELECT
     r.id,
     r.tenant_id,
@@ -21,4 +21,5 @@ FROM platform.tenant_role r
 -- 租户谓词（2026-11-22 上游安全修复）：无谓词时其他租户组织角色可枚举；
 -- 超管全量，其余仅本租户（fail-closed）
 WHERE is_super_admin() OR r.tenant_id = current_logto_tenant_id_strict();
+ALTER VIEW api_v1_platform.tenant_role SET (security_invoker = true);
 COMMENT ON VIEW api_v1_platform.tenant_role IS '组织角色视图（D27：Logto organization_roles；tenant_id=Logto 租户；租户谓词限定）';

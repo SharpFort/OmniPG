@@ -1,11 +1,10 @@
 DROP VIEW IF EXISTS api_v1_platform.v_audit_log_detail CASCADE;
 -- db/api_v1/platform/views/v_audit_log_detail.sql
 -- D27: 审计日志含 tenant_name（Logto 租户）与 organization_name（业务组织）。
--- 2026-11-19：不设 security_invoker（join platform.users/tenants/organizations，
--- owner 链路含 BYPASSRLS reader）；行级边界由授权收口保证——仅管理员角色可 SELECT
--- （见 zz_grant_all.sql 收权段），super_admin/role_admin 之外不可达。
+-- 2026-12-21 W5 加固：补齐 security_invoker = true，基表 ACL 由调用方检查；
+-- 行级边界同时由基表 RLS（audit_log_read_policy）与视图租户谓词双重保障。
 
-CREATE OR REPLACE VIEW api_v1_platform.v_audit_log_detail AS
+CREATE OR REPLACE VIEW api_v1_platform.v_audit_log_detail WITH (security_invoker = true) AS
 SELECT
     a.id,
     a.table_name,
@@ -28,4 +27,5 @@ LEFT JOIN platform.organizations o ON a.organization_id = o.id
 -- 超管旁路，普通管理员仅见本租户
 WHERE is_super_admin() OR (a.tenant_id = current_logto_tenant_id_strict()
                             AND a.organization_id = current_organization_id());
+ALTER VIEW api_v1_platform.v_audit_log_detail SET (security_invoker = true);
 COMMENT ON VIEW api_v1_platform.v_audit_log_detail IS '审计日志视图（D27：含 tenant_name/organization_name；仅管理员角色 + 行级谓词与 audit_log_read_policy 对齐，见 zz_grant_all.sql 收权段）';

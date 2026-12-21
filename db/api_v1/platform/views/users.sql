@@ -1,7 +1,7 @@
 DROP VIEW IF EXISTS api_v1_platform.users CASCADE;
 -- db/api_v1/platform/views/users.sql
 -- D27: 用户 API 输出 dual 列：tenant_id（Logto 租户）+ organization_id（来自 user_profile）。
--- 2026-11-22 上游安全修复（citywalk 扫描 D 组 P0-1）：
+-- 2026-11-22 上游安全修复（P0-1）：
 --   原视图无 security_invoker、无租户谓词——platform.users 投影 owner=
 --   omnipg_logto_reader（BYPASSRLS），owner 链语义绕过 Logto RLS，authenticated
 --   经本视图可拉取全租户（含 admin 租户）用户目录（email+手机号）。

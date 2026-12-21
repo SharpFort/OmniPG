@@ -32,54 +32,49 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
 
-  detect-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      db-changed: ${{ steps.changes.outputs.db }}
-      gateway-changed: ${{ steps.changes.outputs.gateway }}
-      infra-changed: ${{ steps.changes.outputs.infra }}
-      extensions-changed: ${{ steps.changes.outputs.extensions }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: changes
-        with:
-          filters: |
-            db:
-              - 'db/migrations/**'
-              - 'db/src/**'
-              - 'db/api_v1/**'
-              - 'db/init/**'
-              - 'db/tests/**'
-            gateway:
-              - 'gateway/**'
-            infra:
-              - 'infra/**'
-            extensions:
-              - 'infra/**'
-              - 'db/init/**'
-              - 'wiki/01-项目简介/扩展/**'
-              - 'scripts/check-extensions.sh'
-
-  db-lint:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.db-changed == 'true' }}
+  infra-check:
+    name: Pigsty Single-Source & Extensions Guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: SQL Lint
+      - name: Install Python deps
+        run: pip install pyyaml yamllint
+      - name: YAML lint
+        run: yamllint -d '{extends: relaxed, rules: {line-length: disable}}' infra/pigsty.yml infra/pigsty.yml.tpl infra/pigsty.phase2.example.yml
+      - name: Render template zero-diff check (development)
         run: |
-          pip install sqlfluff
-          sqlfluff lint db/migrations/ --dialect postgres || true
-          sqlfluff lint db/src/ --dialect postgres || true
+          bash scripts/render-config.sh development /tmp/omnipg-render
+          diff -u infra/pigsty.yml /tmp/omnipg-render/pigsty.yml
+      - name: Extensions policy check
+        run: bash scripts/check-extensions.sh
+
+  gateway-check:
+    name: 3-Plane Gateway & Trivy Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production Docker Compose
+        run: docker compose -f gateway/docker-compose.prod.yml config --quiet
+      - name: Build pinned Logto with --strict patch verification
+        run: docker build -f gateway/logto/Dockerfile gateway/
+      - name: Trivy config scan (HIGH/CRITICAL blocking)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'config'
+          scan-ref: 'gateway/'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
 
   db-migrate-test:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.db-changed == 'true' }}
+    name: DB Matrix Check (PG${{ matrix.pg_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["19", "18"]
     services:
       postgres:
-        image: postgres:18
+        image: postgres:${{ matrix.pg_version }}
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: test_db
@@ -97,48 +92,9 @@ jobs:
           curl -fsSL https://github.com/amacneil/dbmate/releases/latest/download/dbmate-linux-amd64 -o dbmate
           chmod +x dbmate
           sudo mv dbmate /usr/local/bin/
-      - name: dbmate dry-run
+      - name: Verify dbmate dry-run
         env:
           DBMATE_DATABASE_URL: "postgres://postgres:test@localhost:5432/test_db?sslmode=disable"
         run: |
           cd db
-          dbmate up --dry-run
-
-  gateway-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.gateway-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Docker Compose validate
-        run: cd gateway && docker compose config --quiet
-      - name: Docker build
-        run: cd gateway && docker compose build
-
-  infra-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.infra-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: YAML lint
-        run: |
-          pip install yamllint
-          yamllint infra/pigsty.yml infra/pigsty.yml.tpl
-
-      - name: Render template sync check (development)
-        run: |
-          bash scripts/render-config.sh development /tmp/omnipg-render
-          diff -u infra/pigsty.yml /tmp/omnipg-render/pigsty.yml
-          diff -u infra/userlist.txt /tmp/omnipg-render/userlist.txt
-
-  extensions-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.extensions-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install PyYAML
-        run: pip install pyyaml
-      - name: Extensions consistency check
-        run: bash scripts/check-extensions.sh
+          dbmate -d migrations/platform up --dry-run

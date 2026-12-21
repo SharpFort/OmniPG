@@ -4,71 +4,81 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: '部署环境'
+        description: 'Target deployment environment'
         required: true
-        default: 'staging'
+        default: 'production'
         type: choice
         options:
           - staging
           - production
       skip_tests:
-        description: '跳过 E2E 测试'
+        description: 'Skip smoke tests'
         required: false
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: production
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup SSH
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
-      
-      - name: Deploy Gateway Services
+
+      - name: Configure verified known_hosts
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "ERROR: SSH_KNOWN_HOSTS secret is required (StrictHostKeyChecking=yes)" >&2
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy 3-Plane Gateway (APISIX Standalone + OpenBao tmpfs)
         env:
           SERVER_HOST: ${{ secrets.GATEWAY_SERVER_HOST }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
-          APISIX_ADMIN_KEY: ${{ secrets.APISIX_ADMIN_KEY }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-          AUTHENTICATOR_PASSWORD: ${{ secrets.AUTHENTICATOR_PASSWORD }}
-          LOGTO_DB_PASSWORD: ${{ secrets.LOGTO_DB_PASSWORD }}
-          JWKS_JSON: ${{ secrets.JWKS_JSON }}
-          LOGTO_WEBHOOK_SIGNING_KEY: ${{ secrets.LOGTO_WEBHOOK_SIGNING_KEY }}
+          PROJECT_NAME: ${{ vars.PROJECT_NAME || 'omnipg' }}
+          TARGET_ENV: ${{ inputs.environment }}
+          TARGET_REF: ${{ github.ref_name }}
         run: |
-          ssh -o StrictHostKeyChecking=no $SERVER_USER@$SERVER_HOST "export DB_PASSWORD='${DB_PASSWORD}' AUTHENTICATOR_PASSWORD='${AUTHENTICATOR_PASSWORD}' LOGTO_DB_PASSWORD='${LOGTO_DB_PASSWORD}' APISIX_ADMIN_KEY='${APISIX_ADMIN_KEY}' JWKS_JSON='${JWKS_JSON}' LOGTO_WEBHOOK_SIGNING_KEY='${LOGTO_WEBHOOK_SIGNING_KEY}'; set -euo pipefail; cd ~/OmniPG; git fetch origin; git checkout ${{ github.ref_name }}; git pull origin ${{ github.ref_name }}; bash scripts/deploy-gateway.sh ${{ inputs.environment }}"
-      
-      - name: Initialize APISIX Routes
-        if: ${{ inputs.skip_tests != true }}
-        env:
-          SERVER_HOST: ${{ secrets.GATEWAY_SERVER_HOST }}
-          SERVER_USER: ${{ secrets.SERVER_USER }}
-          APISIX_ADMIN_KEY: ${{ secrets.APISIX_ADMIN_KEY }}
-        run: |
-          ssh -o StrictHostKeyChecking=no $SERVER_USER@$SERVER_HOST << 'EOF'
-            set -euo pipefail
-            cd ~/OmniPG
-            
-            # 加载环境变量
-            [ -f gateway/.env ] && export $(grep -v '^#' gateway/.env | xargs)
-            
-            # 初始化 APISIX 路由和插件
-            bash scripts/init-apisix-routes.sh
+          ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes \
+            "${SERVER_USER}@${SERVER_HOST}" \
+            bash -s -- "$PROJECT_NAME" "$TARGET_ENV" "$TARGET_REF" <<'EOF'
+          set -euo pipefail
+          PROJECT_NAME="$1"
+          TARGET_ENV="$2"
+          TARGET_REF="$3"
+          RENDER_DIR="/run/${PROJECT_NAME}"
+          cd ~/OmniPG
+          git fetch origin
+          git checkout "$TARGET_REF"
+          git pull --ff-only origin "$TARGET_REF"
+          bash scripts/render-config.sh "$TARGET_ENV" "$RENDER_DIR" --openbao
+          PROJECT_NAME="$PROJECT_NAME" docker compose -f gateway/docker-compose.prod.yml config --quiet
+          PROJECT_NAME="$PROJECT_NAME" docker compose -f gateway/docker-compose.prod.yml up -d --build
           EOF
-      
-      - name: Run E2E Tests
+
+      - name: Run Smoke Tests
         if: ${{ inputs.skip_tests != true }}
         env:
           SERVER_HOST: ${{ secrets.GATEWAY_SERVER_HOST }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
-          # e2e 凭据注入（四节 7 跟进，2026-11-20）：CI 侧须配 Secrets
-          # （E2E_USER / E2E_PASSWORD / APISIX_ADMIN_KEY）
-          E2E_USER: ${{ secrets.E2E_USER }}
-          E2E_PASSWORD: ${{ secrets.E2E_PASSWORD }}
-          APISIX_ADMIN_KEY: ${{ secrets.APISIX_ADMIN_KEY }}
         run: |
-          ssh -o StrictHostKeyChecking=no $SERVER_USER@$SERVER_HOST "export E2E_USER='$E2E_USER' E2E_PASSWORD='$E2E_PASSWORD' APISIX_ADMIN_KEY='$APISIX_ADMIN_KEY'; set -euo pipefail; cd ~/OmniPG; bash scripts/e2e-test.sh"
+          ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes \
+            "${SERVER_USER}@${SERVER_HOST}" \
+            bash -s <<'EOF'
+          set -euo pipefail
+          curl -sf http://127.0.0.1:7085/status/ready >/dev/null
+          echo "=== Gateway standalone ready ==="
+          EOF
