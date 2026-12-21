@@ -1,55 +1,57 @@
 # OmniPG
 
-**OmniPG** = **"Omnipotent"（全能的）+ Postgres**。
+**OmniPG** = **"Omnipotent" + PostgreSQL**.
 
-寓意：这是一个**全能的、自包含的数据库驱动应用引擎**"Omni" 代表全能、无所不在。暗示有了它，Postgres 可以搞定一切，具备很强的平台感（类似 Supabase 的定位）。
+A self-contained, zero-backend database-driven application platform built on **PostgreSQL 19**, **Pigsty v4.7.0**, **OpenBao**, **Logto**, **APISIX Standalone**, and **3-plane PostgREST**.
 
 ---
 
-## 项目简介
+## Core Architecture
 
-OmniPG 是一个以 PostgreSQL 为核心的全方位数据库驱动应用引擎。它围绕 Postgres 构建了一整套开箱即用的工程能力，让开发者能够快速搭建现代化的数据驱动应用。
+| Component | Role |
+| :--- | :--- |
+| **PostgreSQL 19** | Core data engine (`pg_idkit`, `postgis`, `pg_cron`, `pgaudit` restricted mode, `safeupdate` per API session) |
+| **Pigsty v4.7.0** | Single-source IaC (`infra/pigsty.yml.tpl`), Patroni HA, VictoriaMetrics/Logs/Traces, OpenBao integration |
+| **PostgREST ×3 (v14.15)** | Three isolated trust planes (`public` / `admin` / `service`) connecting directly to PG with independent JWT `aud` & DB roles |
+| **APISIX Standalone (3.17)** | Data-plane YAML gateway (no etcd, no Admin API, no Dashboard in production); rate-limit 429, CORS allowlist, HMAC webhook verification |
+| **Logto (pinned build)** | Self-hosted OIDC/IAM with build-time `--strict` CSP/XFO patching; shares `app_db.public` with minimal `CREATEROLE` |
+| **OpenBao** | KV v2 secrets, Transit encryption, PKI, dynamic database credentials (rendered to `0600` tmpfs) |
 
-### 核心组件
+> Redis, Casdoor, and Syncer have been retired from the default single-node baseline.
 
-| 组件 | 说明 |
-|------|------|
-| **PostgreSQL** | 核心数据库引擎 |
-| **pgBouncer** | 连接池管理 |
-| **PostgREST** | 自动将数据库暴露为 RESTful API |
-| **APISIX** | API 网关层 |
-| **Syncer** | 数据同步工具 |
+## Repository Layout
 
-### 项目结构
-
-```
+```text
 OmniPG/
-├── apisix/          # API 网关配置
-├── db/              # 数据库相关
-├── pgbouncer/       # 连接池配置
-├── postgrest/       # PostgREST 配置
-├── syncer/          # 数据同步服务
-├── scripts/         # 工具脚本
-├── docker-compose.yml
-└── Makefile
+├── db/              # Migrations, src (functions/triggers/privileges), api_v1 views/RPCs, pgTAP tests
+├── gateway/         # docker-compose.yml (dev), docker-compose.prod.yml (3-plane prod), apisix/, logto/, postgrest/
+├── infra/           # pigsty.yml.tpl (single source of truth), pigsty.yml (rendered), pgbouncer.ini, userlist.txt.tpl
+├── scripts/         # render-config.sh, check-extensions.sh, apply-src.sh, verify-fresh-db.sh, deploy-*.sh
+├── docs/            # Architecture, security review, and deployment documentation
+└── .github/         # CI guards (env tracking ban, gitleaks, render diff, extensions, trivy, PG19/PG18) + hardened deploy workflows
 ```
 
-## 快速开始
+## Quick Start
 
 ```bash
-# 克隆项目
+# Clone the repository
 git clone https://github.com/SharpFort/OmniPG.git
 cd OmniPG
 
-# 启动所有服务
-docker-compose up -d
+# Local dev environment (never commit .env files)
+cp gateway/.env.example gateway/.env
+bash scripts/render-config.sh development
+bash scripts/check-extensions.sh
+
+# Validate production 3-plane gateway stack
+docker compose -f gateway/docker-compose.prod.yml config --quiet
 ```
 
-## 文档
+## Documentation
 
-- [开发实施方案](./开发实施方案/)
-- [参考文档](./参考文档/)
+- [Docs Index](./docs/)
+- [Wiki](./wiki/)
 
-## 许可证
+## License
 
 MIT

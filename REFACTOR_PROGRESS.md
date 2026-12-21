@@ -16,15 +16,15 @@
 - [x] postgresql.conf → infra/
 - [x] 删除空 deploy/ 目录
 
-### Step 3: 移动 syncer/ 到 db/
-- [x] syncer/ → db/syncer/
+### Step 3: 退役并清理 syncer/
+- [x] `syncer/` 已随 Logto 替代 Casdoor 架构退役移除（不再维护 PolicySyncer）
+- [x] `infra/redis.conf`、`infra/postgresql.conf` 已在 Pigsty v4.7.0 + PG19 单源化收口中移除
 
 ## ⏳ 待做
 
 ### Step 4: 从 Pigsty 官方获取最新配置
-- [ ] 网络问题，GitHub 连接被重置，等网络恢复后执行
-- [ ] 需更新三个 pigsty.yml 文件（Phase 1 / DB / Gateway）
-- [ ] 参考：https://github.com/pgsty/pigsty/blob/main/conf/app
+- [x] 已统一收敛至 `infra/pigsty.yml.tpl`（Pigsty v4.7.0 + PG19 + OpenBao + 3-plane 10 角色）
+- [x] `infra/pigsty.yml` 由 `scripts/render-config.sh development` 确定性生成
 
 ### Step 5: 更新 Makefile 和脚本路径
 - [ ] Makefile 中的 docker-compose.yml 路径

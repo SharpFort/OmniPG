@@ -31,10 +31,13 @@ echo ""
 # -----------------------------------
 log_step "1/5 启动核心基础设施..."
 
-# PostgreSQL
-if ! systemctl is-active --quiet postgresql@18-main; then
-    if ! pg_ctlcluster 18 main start 2>/dev/null; then
-        systemctl start postgresql@18-main || { log_error "PostgreSQL 启动失败"; exit 1; }
+PG_VERSION="${PG_VERSION:-19}"
+# PostgreSQL (prefer Patroni or systemd unit for configured PG_VERSION)
+if systemctl list-unit-files patroni.service >/dev/null 2>&1 && systemctl is-active --quiet patroni; then
+    log_info "PostgreSQL (Patroni) 已在运行"
+elif ! systemctl is-active --quiet "postgresql@${PG_VERSION}-main"; then
+    if ! pg_ctlcluster "${PG_VERSION}" main start 2>/dev/null; then
+        systemctl start "postgresql@${PG_VERSION}-main" || { log_error "PostgreSQL 启动失败"; exit 1; }
     fi
     sleep 2
     log_info "PostgreSQL 已启动"
@@ -60,13 +63,15 @@ else
     log_info "pgBouncer 已在运行"
 fi
 
-# Redis
-if ! systemctl is-active --quiet redis-server; then
-    systemctl start redis-server || { log_error "Redis 启动失败"; exit 1; }
-    sleep 1
-    log_info "Redis 已启动"
-else
-    log_info "Redis 已在运行"
+# Redis (optional; disabled by default)
+if [ "${ENABLE_REDIS:-0}" = "1" ]; then
+    if ! systemctl is-active --quiet redis-server; then
+        systemctl start redis-server || { log_error "Redis 启动失败"; exit 1; }
+        sleep 1
+        log_info "Redis 已启动"
+    else
+        log_info "Redis 已在运行"
+    fi
 fi
 
 # etcd
@@ -147,12 +152,14 @@ else
     ERRORS=$((ERRORS+1))
 fi
 
-# Redis
-if redis-cli ping | grep -q PONG; then
-    log_info "Redis: PONG"
-else
-    log_error "Redis: 无响应"
-    ERRORS=$((ERRORS+1))
+# Redis (optional; disabled by default)
+if [ "${ENABLE_REDIS:-0}" = "1" ]; then
+    if redis-cli ping | grep -q PONG; then
+        log_info "Redis: PONG"
+    else
+        log_error "Redis: 无响应"
+        ERRORS=$((ERRORS+1))
+    fi
 fi
 
 # etcd

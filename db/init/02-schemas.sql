@@ -7,70 +7,37 @@
 CREATE SCHEMA IF NOT EXISTS api_v1_platform;
 COMMENT ON SCHEMA api_v1_platform IS '系统管理 API 暴露层（027 定稿：视图名=底层表名）';
 
-CREATE SCHEMA IF NOT EXISTS net;
--- net schema 注释不在此处维护：pg_net 扩展宿主 schema（owner=postgres），
---   app_owner 执行 COMMENT 必炸（must be owner）；注释由扩展安装方（superuser）负责
-
 -- 业务核心 Schema（40 号方案：Logto 留 public，业务迁出至 platform）
 CREATE SCHEMA IF NOT EXISTS platform AUTHORIZATION app_owner;
 COMMENT ON SCHEMA platform IS '业务核心层（40 号方案：Logto 留 public，业务迁出 platform）';
 
--- 扩展宿主 Schema（40 号方案：pgcrypto/pgtap 等扩展迁出 public 至 ext）
+-- 扩展宿主 Schema（pgcrypto/pg_trgm/pg_idkit/pgaudit 等扩展统一装在 ext）
 CREATE SCHEMA IF NOT EXISTS ext;
-COMMENT ON SCHEMA ext IS '扩展宿主（40 号方案：扩展迁出 public）';
+COMMENT ON SCHEMA ext IS '扩展宿主（扩展迁出 public）';
 
 -- ==============================================================================
--- 角色与成员关系：由 Pigsty 管理（2026-08-16 拍板，安全第一/最小权限分层）
---   角色创建与角色间 GRANT 属集群级操作，需 ADMIN OPTION（仅角色创建管理员持有），
---   与 PostgREST 官方模型一致（管理员创建 authenticator/web_anon/authenticated）。
---   Pigsty 配置参考（pigsty.yml → pg_users）：
---     pg_users:
---       - { name: web_anon,          nologin: true }
---       - { name: authenticated,     nologin: true }
---       - { name: authenticator,     login: true, password: '<改>', noinherit: true,
---           roles: [web_anon, authenticated, super_admin, role_admin, role_editor,
---                   role_guest, role_super_admin, tenant_admin] }
---       - { name: super_admin,       nologin: true }
---       - { name: role_admin,        nologin: true }
---       - { name: role_editor,       nologin: true }
---       - { name: role_guest,        nologin: true }
---       - { name: role_super_admin,  nologin: true, roles: [super_admin] }
---       - { name: tenant_admin,      nologin: true, roles: [role_admin] }
+-- 三平面精简 10 角色与成员关系：由 Pigsty infra/pigsty.yml.tpl 唯一管理
+--   认证连接角色（LOGIN NOINHERIT + session_preload_libraries='safeupdate'）：
+--     authenticator_public  -> [web_anon, role_member]
+--     authenticator_admin   -> [role_admin]
+--     authenticator_service -> [role_files_service]
+--   业务/管理/服务角色（NOLOGIN + jit=off）：
+--     web_anon (3s), role_member (5s), role_admin (30s), role_files_service (30s)
+--   运维与审计角色：
+--     app_owner (NOLOGIN), app_migrator (LOGIN BYPASSRLS, IN ROLE app_owner), auditor (NOLOGIN)
+--   IdP 角色：
+--     logto (LOGIN CREATEROLE, CONNECTION LIMIT 30), omnipg_logto_reader (NOLOGIN BYPASSRLS), logto_locker (NOLOGIN BYPASSRLS)
 -- ==============================================================================
 
--- Schema 使用权（api_v1 已随 027 收敛为 api_v1_platform）
-GRANT USAGE ON SCHEMA api_v1_platform TO web_anon;
-GRANT USAGE ON SCHEMA api_v1_platform TO authenticated;
-GRANT USAGE ON SCHEMA api_v1_platform TO authenticator;
+-- Schema 使用权（按三平面最小权限授予，无 role_guest / PUBLIC 授权）
+GRANT USAGE ON SCHEMA api_v1_platform TO role_admin, role_member, web_anon;
+GRANT USAGE ON SCHEMA platform TO role_admin, role_member, web_anon;
+GRANT USAGE ON SCHEMA ext TO app_owner, role_admin, role_member, role_files_service, web_anon;
 
--- 业务核心/扩展宿主 Schema 使用权（40 号方案 §4.3）
-GRANT USAGE ON SCHEMA platform TO web_anon;
-GRANT USAGE ON SCHEMA platform TO authenticated;
-GRANT USAGE ON SCHEMA platform TO authenticator;
--- D27 修复：super_admin 等 JWT 业务角色缺 platform USAGE，
---   导致 SECURITY INVOKER RPC 内 current_organization_id() 等报 42883 "does not exist"
-GRANT USAGE ON SCHEMA platform TO super_admin, role_admin, role_editor, role_guest;
-GRANT USAGE ON SCHEMA ext TO app_owner;
-GRANT USAGE ON SCHEMA ext TO web_anon;
-GRANT USAGE ON SCHEMA ext TO authenticated;
-GRANT USAGE ON SCHEMA ext TO authenticator;
-GRANT USAGE ON SCHEMA ext TO super_admin, role_admin, role_editor, role_guest;
-
--- 40 号方案 §4.3：app_owner 默认 search_path 收敛为 platform, ext, pg_temp（不含 public，
---   防业务误命中 Logto 表）；PostgREST 侧由 PGRST_DB_EXTRA_SEARCH_PATH 控制；
---   服务端级默认 search_path 保留 public（Logto 原生依赖 public）
+-- 40 号方案 §4.3：app_owner 默认 search_path 收敛为 platform, ext, pg_temp（不含 public）
 ALTER ROLE app_owner SET search_path = platform, ext, pg_temp;
 
--- web_anon 默认无任何表权限（安全第一）
--- authenticated 的权限由 db/api_v1/platform/privileges/zz_grant_all.sql 与
---   db/src/platform/privileges/rls_policies.sql 显式授予（RLS 为安全边界）
-
--- pg_net 权限收紧（2026-08-16 拍板）：pg_net 可发任意外网 HTTP 请求，
---   直接授 EXECUTE 给 authenticated = SSRF 后门；调用一律经 SECURITY DEFINER 封装函数
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA net FROM authenticated;
-REVOKE USAGE ON SCHEMA net FROM authenticated;
-
-\echo 'Schema 和角色创建完成'
+\echo 'Schema initialized (3-plane role baseline managed by Pigsty)'
 
 -- ==============================================================================
 -- T7: 原 api_v1.check_token_blacklist 包装函数（PGRST_DB_PRE_REQUEST）已退役

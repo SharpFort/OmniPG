@@ -1,265 +1,370 @@
 # =============================================================================
-# OmniPG 统一 Pigsty 配置（唯一 inventory，官方单文件模型，2026-08-19 方案 A 定稿）
-#   - 单机 Phase 1：所有组指向 127.0.0.1，./install.yml / ./deploy.yml 全量部署
-#   - 多机 Phase 2：各组 hosts 填不同服务器 IP，按官方剧本 + -l 主机限制分角色部署
-#     （db → pgsql/infra/etcd/vibe；gateway → node/docker/redis）
-#   官方文档: 配置清单 https://doc.pigsty.cc/docs/concept/iac/inventory/
-#            剧本列表 http://pigsty.cc/docs/ref/playbook/
-#            生产安装 https://doc.pigsty.io/docs/deploy/install/
-#   pgaudit/pgsodium 已于 2026-08-19 移除；pg_pwhash 已于 2026-08-19 退役
-#   已废弃: infra/pigsty.db.yml / infra/pigsty.gateway.yml（2026-08-19 合并删除）
+# OmniPG Unified Pigsty Configuration (Single Source of Truth)
+# Target: Pigsty v4.7.0 + PostgreSQL 19 + Ubuntu 26.04 LTS
 #
-#   决策记录（2026-08-20 定稿；当前仍以单机 Phase 1 部署为准，Phase 2a/2b/3 仅文档补充）：
-#     ① Redis 始终由 Pigsty REDIS 模块管理（standalone 原生），不进 Docker（取代 ci-cd v2.1 决策 4）
-#     ② 多机后 logto 库与业务库/权限认证模块同机同集群；落地时在此文件 pg_databases/pg_users 声明
-#     ③ pg_hba 10.0.0.0/8 为 Phase 2 过渡网段，落地时按最小权限收窄（具体网段/主机）
-#     ④ node_firewall_public_port 为单机大并集；分机后按角色组 vars 收敛（见下方端口注释）
-#     ⑤ 生产密码一致性 = CI 渲染（.env / pigsty.yml / userlist.txt 三处一致）+ GitHub Secrets
-#     ⑥ DNS 域名按环境区分（如 i.staging.pigsty / i.prod.pigsty）
-#     ⑦ 版本口径以仓库锁定版本为准（Pigsty v4.4.0）；pigsty.cc 在线文档可能更新（v4.5），机制通用
-#   多机拓扑与 CI/CD 演进说明：wiki/03-部署指南/多节点与CICD演进.md
-#   渲染说明：本文件为 development/单机字面值；staging/production 由 scripts/render-config.sh
-#             使用 infra/pigsty.yml.tpl + infra/userlist.txt.tpl 渲染（三处一致：.env / pigsty.yml / userlist.txt）
+# Rendering:
+#   - Development: bash scripts/render-config.sh development
+#     Deterministically generates infra/pigsty.yml (CI asserts zero diff).
+#   - Production:  bash scripts/render-config.sh production /run/${PROJECT_NAME:-omnipg} --openbao
+#     Injects secrets from OpenBao KV v2 into a 0600 tmpfs directory.
+#
+# Security & Architecture Baseline (W0 A-4 + W1 verified findings + W3 10-role):
+#   - Three-plane PostgREST connects directly to PG 5432 (no PgBouncer for PostgREST).
+#   - Redis, vibe, and beta repos are DISABLED by default in single-node/prod.
+#   - pg_default_hba_rules is cleared to remove Pigsty's default {addr: world} rule.
+#   - Single-node with OpenBao: pin node_cluster explicitly on pg_meta so vault
+#     does not override pg_id's `cls` label (W1 finding).
+#   - OpenBao v2.7.3 configures declarative audit/ in /etc/openbao/openbao.hcl;
+#     do NOT re-enable audit devices dynamically via API (W1 finding).
+#   - Pigsty infra role may append 80/tcp to UFW; in pure-IP dev/private hosts
+#     verify with `ufw status verbose` and remove 80/tcp if unintended (W1 finding).
+#   - Docker daemon.json defaults to max-size: 100m with no max-file in Pigsty;
+#     explicitly cap to max-size: 20m / max-file: 3 (W1 finding).
+#   - Patroni DCS inherits oltp.yml defaults (max_connections=500,
+#     auto_explain.log_analyze=on, track_functions=all); pin explicit overrides
+#     below and verify with `patronictl show-config` after bootstrap (W1 finding).
 # =============================================================================
 all:
-
   children:
-
-    pg_omnipg:
+    pg-meta:
       hosts:
-        127.0.0.1: { pg_seq: 1, pg_role: primary }
+        127.0.0.1:
+          pg_seq: 1
+          pg_role: primary
       vars:
-        pg_cluster: pg_omnipg
+        pg_cluster: pg-meta
+        # Keep node_cluster distinct from `vault` to prevent cls label override (W1)
+        node_cluster: pg-meta
+        # Production & governance extensions (§1.3).
+        # Dev/CI/staging-only extensions (install explicitly where needed):
+        #   pgtap, hypopg, index_advisor
+        # Optional project extension slot: append via pg_extra_extensions in overrides.
         pg_extensions:
           - pgcrypto
-          - pg_net
-          - pgtap
-          - pg_graphql
           - pg_cron
-          # ---- 2026-08-05 新增（24-扩展引入分析 决策）----
-          - safeupdate            # P0 防误删（需 shared_preload，装包后需 edit-config 加 preload + 重启）
-          - plpgsql_check         # P0 静态检查
-          - pg_jsonschema         # P0 update_config 校验
-          - omni_csv              # P0 export/import_csv 重写
-          - pgmemento             # P1 审计时间旅行（试点）
-          - pg_mockable           # P1 pgtap 配套单测
-          - jsquery               # P1 JSONB 查询语言
-          - index_advisor         # P1 索引建议工具
-          - pg_repack             # P1 膨胀治理
+          - postgis
+          - pg_trgm
+          - pg_idkit           # relocatable=false; pre-created in schema ext below
+          - pg_stat_statements
+          - auto_explain       # preloaded library only (no CREATE EXTENSION)
+          - pgaudit            # allowed ONLY with restricted pgaudit.log (no all/read/write)
+          - pg_repack
+          - plpgsql_check
+          - safeupdate         # installed ONLY; NEVER add to pg_libs (API sessions only)
+          - pg_wait_sampling
+          - pg_qualstats
+          - pgstattuple
+        pg_extra_extensions: []
+        # Three-plane streamlined 10 roles + Platform IdP roles (Appendix B.2)
+        # Removed legacy roles: role_guest, editor, role_editor, viewer, role_super_admin
         pg_users:
-          - name: app_owner
-            password: ${DB_PASSWORD}
-            pgbouncer: true
-            privileges: CREATEDB
-            comment: 'app owner'
-          - name: authenticator
-            password: ${AUTHENTICATOR_PASSWORD}
-            pgbouncer: true
-            comment: 'PostgREST auth role'
+          # --- Auth connection roles (3): LOGIN NOINHERIT + safeupdate per session ---
+          - name: authenticator_public
+            login: true
+            noinherit: true
+            password: "${AUTH_PUBLIC_PASS}"
+            roles: [web_anon, role_member]
+            parameters:
+              statement_timeout: "10s"
+              idle_in_transaction_session_timeout: "30s"
+              session_preload_libraries: "safeupdate"
+              jit: "off"
+            comment: "PostgREST-public auth role (C-end plane only)"
+          - name: authenticator_admin
+            login: true
+            noinherit: true
+            password: "${AUTH_ADMIN_PASS}"
+            roles: [role_admin]
+            parameters:
+              statement_timeout: "30s"
+              idle_in_transaction_session_timeout: "30s"
+              session_preload_libraries: "safeupdate"
+              jit: "off"
+            comment: "PostgREST-admin auth role (Admin plane only)"
+          - name: authenticator_service
+            login: true
+            noinherit: true
+            password: "${AUTH_SERVICE_PASS}"
+            roles: [role_files_service]
+            parameters:
+              statement_timeout: "30s"
+              idle_in_transaction_session_timeout: "30s"
+              session_preload_libraries: "safeupdate"
+              jit: "off"
+            comment: "PostgREST-service auth role (M2M service plane only)"
+          # --- Switched business/admin/service roles (4): NOLOGIN + jit=off ---
           - name: web_anon
-            comment: 'PostgREST anonymous role (NOLOGIN)'
+            nologin: true
+            parameters:
+              statement_timeout: "3s"
+              jit: "off"
+            comment: "Public anonymous role (read-only published data)"
+          - name: role_member
+            nologin: true
+            parameters:
+              statement_timeout: "5s"
+              jit: "off"
+            comment: "Authenticated end-user role (own rows & self-service)"
+          - name: role_admin
+            nologin: true
+            parameters:
+              statement_timeout: "30s"
+              jit: "off"
+            comment: "Admin plane operator role"
+          - name: role_files_service
+            nologin: true
+            parameters:
+              statement_timeout: "30s"
+              jit: "off"
+            comment: "Service plane role for media/file workers"
+          # --- Non-HTTP ops & audit roles (3) ---
+          - name: app_owner
+            nologin: true
+            comment: "Owner of all business schemas, tables, views, and functions"
+          - name: app_migrator
+            login: true
+            noinherit: true
+            bypassrls: true
+            password: "${APP_MIGRATOR_PASSWORD}"
+            roles: [app_owner]
+            parameters:
+              lock_timeout: "10s"
+              temp_file_limit: "20GB"
+            comment: "Migrations and batch jobs (NO safeupdate; SET ROLE app_owner)"
+          - name: auditor
+            nologin: true
+            comment: "pgaudit.role target for object-level auditing"
+          # --- Platform IdP roles (Logto shares app_db.public; NO separate logto DB) ---
           - name: logto
-            password: ${LOGTO_DB_PASSWORD}
-            comment: 'Logto OIDC service account（与业务库同机同集群，2026-08-20 决策）'
+            login: true
+            password: "${LOGTO_DB_PASSWORD}"
+            privileges: [CREATEROLE]
+            connlimit: 30
+            comment: "Logto OIDC service account (shares app_db.public; CREATEROLE for tenant roles)"
+          - name: omnipg_logto_reader
+            nologin: true
+            bypassrls: true
+            comment: "Owner of platform.* read-only projection views over public.* (BYPASSRLS)"
+          - name: logto_locker
+            nologin: true
+            bypassrls: true
+            comment: "Dedicated TOCTOU FOR KEY SHARE locker role for Logto membership checks"
         pg_databases:
           - name: app_db
             owner: app_owner
-            comment: 'OmniPG main database'
+            comment: "OmniPG primary application database (Logto uses public schema)"
+            schemas: [ext, platform, api_v1_platform]
             extensions:
-              - { name: pgcrypto }
-              - { name: pg_net }
-              - { name: pgtap }
-              - { name: pg_graphql }
+              - { name: pgcrypto, schema: ext }
+              - { name: postgis, schema: ext }
+              - { name: pg_trgm, schema: ext }
+              - { name: pg_idkit, schema: ext }
               - { name: pg_cron }
-              # ---- 2026-08-05 新增（24-扩展引入分析 决策）----
-              - { name: plpgsql_check }
-              - { name: pg_jsonschema }
-              - { name: omni_csv }
-              - { name: pgmemento }
-              - { name: pg_mockable }
-              - { name: jsquery }
-              - { name: index_advisor }
+              - { name: pg_stat_statements }
+              - { name: pgaudit, schema: ext }
               - { name: pg_repack }
-              # 注: safeupdate 无需 CREATE EXTENSION（Load=是 Create=否），仅装包 + preload
-          - name: logto
-            owner: logto
-            comment: 'Logto OIDC 数据库（与业务库同机同集群，2026-08-20 决策；直连 5433，不经 pgbouncer）'
-        pg_hba_builtin: []  # 禁用内置规则，使用自定义规则
+              - { name: plpgsql_check, schema: ext }
+              - { name: pg_wait_sampling, schema: ext }
+              - { name: pg_qualstats, schema: ext }
+              - { name: pgstattuple }
+              # auto_explain & safeupdate do not use CREATE EXTENSION
+        # Clear Pigsty default HBA rules to eliminate {addr: world} (W1 finding)
+        pg_default_hba_rules: []
+        pg_hba_builtin: []
         pg_hba_rules:
-          - type: host
+          # Local loopback (restricted to explicit admin/ops/migrator roles)
+          - type: local
             database: all
-            user: all
+            user: postgres
+            method: peer
+            comment: "Local superuser peer"
+          - type: host
+            database: app_db
+            user: app_migrator
             address: 127.0.0.1/32
             method: scram-sha-256
-            comment: 'local IPv4'
+            comment: "Local controlled migrations & batch jobs"
+          - type: host
+            database: app_db
+            user: app_migrator
+            address: ::1/128
+            method: scram-sha-256
+            comment: "Local IPv6 controlled migrations & batch jobs"
+          # Three-plane fixed container IPs (Appendix C.2; use hostssl + verify-full in multi-node)
+          - type: host
+            database: app_db
+            user: authenticator_public
+            address: 172.20.0.11/32
+            method: scram-sha-256
+            comment: "PostgREST-public fixed container IP"
+          - type: host
+            database: app_db
+            user: authenticator_admin
+            address: 172.20.0.12/32
+            method: scram-sha-256
+            comment: "PostgREST-admin fixed container IP"
+          - type: host
+            database: app_db
+            user: authenticator_service
+            address: 172.20.0.13/32
+            method: scram-sha-256
+            comment: "PostgREST-service fixed container IP"
+          - type: host
+            database: app_db
+            user: logto
+            address: 172.20.0.9/32
+            method: scram-sha-256
+            comment: "Logto container fixed IP (direct PG 5432)"
+          # Explicit fail-closed rejects at bottom
           - type: host
             database: all
             user: all
-            address: ::1/128
-            method: scram-sha-256
-            comment: 'local IPv6'
-          # Windows→WSL 转发 / Docker Desktop host.docker.internal。
-          # WSL2 NAT 网段每次重启在 172.16.0.0/12 内重新分配（2026-12-19 实测 172.21.112.1），
-          # 不能写死旧 /16，否则 app-logto 的 db seed 会 "no pg_hba.conf entry" 无限重启。
-          # 仅按 S-G3 角色白名单放行（SCRAM），postgres 等超管仍仅本地 peer。
+            address: 0.0.0.0/0
+            method: reject
+            comment: "Explicit reject all other IPv4"
           - type: host
             database: all
-            user: logto
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          - type: host
-            database: all
-            user: logto_tenant_app_db_default
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          - type: host
-            database: all
-            user: logto_tenant_app_db_admin
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          - type: host
-            database: all
-            user: authenticator
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          - type: host
-            database: all
-            user: app_owner
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          - type: host
-            database: all
-            user: mcp_admin
-            address: 172.16.0.0/12
-            method: scram-sha-256
-            comment: 'WSL NAT / Docker host gateway (role whitelist)'
-          # Docker Desktop host.docker.internal 网段（同角色白名单）
-          - type: host
-            database: all
-            user: logto
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
-          - type: host
-            database: all
-            user: logto_tenant_app_db_default
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
-          - type: host
-            database: all
-            user: logto_tenant_app_db_admin
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
-          - type: host
-            database: all
-            user: authenticator
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
-          - type: host
-            database: all
-            user: app_owner
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
-          - type: host
-            database: all
-            user: mcp_admin
-            address: 192.168.65.0/24
-            method: scram-sha-256
-            comment: 'Docker Desktop host.docker.internal (role whitelist)'
+            user: all
+            address: ::/0
+            method: reject
+            comment: "Explicit reject all other IPv6"
 
     infra:
       hosts:
-        127.0.0.1: { infra_seq: 1 }
+        127.0.0.1:
+          infra_seq: 1
       vars:
         repo_enabled: false
         nginx_enabled: true
         grafana_enabled: true
+        grafana_anon_enabled: false
         victoriametrics_enabled: true
         victorialogs_enabled: true
         victoriatraces_enabled: true
         dnsmasq_enabled: true
         chrony_enabled: true
+        # ACME TLS: prefer lego v5+ with ECDSA P-384 (ec384)
+        certbot_mode: lego
+        lego_key_type: ec384
 
     etcd:
       hosts:
-        127.0.0.1: { etcd_seq: 1 }
+        127.0.0.1:
+          etcd_seq: 1
       vars:
         etcd_cluster: etcd
-        etcd_safeguard: false
-
-    # Redis：Pigsty REDIS 模块统一管理（standalone 原生部署，不进 Docker，2026-08-20 决策）
-    # 多机时默认随网关机（与 deploy-infra.sh gateway 模式一致），Phase 2 定稿实际主机时确认
-    redis:
-      hosts:
-        127.0.0.1: { redis_node: 1, redis_instances: { 6379: {} } }
-      vars:
-        redis_cluster: redis
-        redis_mode: standalone
-        redis_exporter_enabled: true
+        etcd_safeguard: true
 
     docker:
       hosts:
-        127.0.0.1: { docker_seq: 1 }
-
-    vibe:
-      hosts:
-        127.0.0.1: { vibe_seq: 1 }
+        127.0.0.1:
+          docker_seq: 1
       vars:
-        vibe_enabled: true
-        vibe_packages:
-          - claude
-          - nodejs
-        vibe_features:
-          claude_code: true
+        # Override Pigsty default 100m / unlimited files (W1 finding)
+        docker_daemon_options:
+          log-driver: json-file
+          log-opts:
+            max-size: "20m"
+            max-file: "3"
+
+    # Optional OpenBao (Pigsty v4.7 VAULT module, single-node or HA raft).
+    # Uncomment and configure via OpenBao deployment playbook (./vault.yml -l vault).
+    # Note: OpenBao v2.7.3 sets declarative audit/ in /etc/openbao/openbao.hcl (W1).
+    # vault:
+    #   hosts:
+    #     127.0.0.1: { vault_seq: 1 }
+    #   vars:
+    #     vault_cluster: vault
 
   vars:
-
-    version: v4.4.0
-    admin_ip: 127.0.0.1
-    region: china
-    proxy_env:
-      no_proxy: "localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16,*.pigsty,*.aliyun.com,mirrors.*,*.myqcloud.com,*.tsinghua.edu.cn"
-
-    infra_portal:
-      home         : { domain: i.pigsty }
-      grafana      : { domain: g.pigsty, endpoint: "${admin_ip}:3000", websocket: true }
-      vmetrics     : { domain: p.pigsty, endpoint: "${admin_ip}:8428" }
-      pgadmin      : { domain: adm.pigsty, endpoint: "${admin_ip}:8885" }
-      code         : { domain: code.pigsty, endpoint: "${admin_ip}:8080" }
-      jupyter      : { domain: jupyter.pigsty, endpoint: "${admin_ip}:8889" }
-
+    version: v4.7.0
+    admin_ip: "${admin_ip}"
+    region: "${PIGSTY_REGION:-default}"
+    node_timezone: "UTC"
     nodename_overwrite: false
     node_tune: oltp
-    node_etc_hosts: ['${admin_ip} i.pigsty sss.pigsty']
-    node_repo_modules: 'node,infra,pgsql'
+    node_safeguard: true
+    node_admin_ssh_exchange: false
+    # Remove beta repository; keep stable node,infra,pgsql only
+    node_repo_modules: "node,infra,pgsql"
     node_repo_remove: true
-    # Phase 1 单机全栈 + Phase 2 分离（db: 6432/8428/2379；gw: 9080/9180/8082/6379）端口并集
-    # 2026-08-20 端口收敛：9080 为唯一对外端口；9180 仅内网管理（按内网来源放行）；9443 已从列表移除（预留，不映射）
-    # 2026-08-20 决策：单机阶段保留并集；分机后按角色组 vars 收敛（见 wiki/03-部署指南/多节点与CICD演进.md §5.4）
-    node_firewall_public_port: [22, 80, 443, 5432, 6432, 3000, 8428, 2379, 9080, 9180, 8000, 8082, 6379]
+    node_etc_hosts:
+      - "127.0.0.1 i.pigsty vault.pigsty"
+    # Production default: [80, 443] (SSH restricted via cloud SG/VPN).
+    # Pure-IP dev/private hosts may override to [22].
+    # W1 finding: Pigsty infra role may append 80/tcp to UFW; verify after deploy.
+    node_firewall_public_port: [80, 443]
 
-    pg_version: 18
+    # PostgreSQL 19 baseline & security hardening
+    pg_version: "${PG_VERSION:-19}"
     pg_locale: C.UTF-8
     pg_lc_collate: C.UTF-8
     pg_lc_ctype: C.UTF-8
     pg_conf: oltp.yml
-    pg_safeguard: false
-    pg_packages: [ pgsql-main, pgsql-common ]
+    pg_checksum: true
+    pg_safeguard: true
+    pg_pwd_enc: scram-sha-256
+    pg_packages: [pgsql-main, pgsql-common]
+    # Hybrid post-quantum TLS groups (OpenSSL 3.5+ / PG19)
+    pg_ssl_groups: "X25519MLKEM768:X25519:prime256v1:secp384r1"
+    pg_sans: ["DNS:localhost", "DNS:pg-meta.internal", "IP:127.0.0.1"]
 
-    grafana_admin_password: pigsty
-    grafana_view_password: DBUser.Viewer
-    pg_admin_password: DBUser.DBA
-    pg_monitor_password: DBUser.Monitor
-    pg_replication_password: DBUser.Replicator
-    patroni_password: Patroni.API
-    haproxy_admin_password: pigsty
-    etcd_root_password: Etcd.Root
+    # Shared preload libraries (NO safeupdate globally; API sessions only!)
+    pg_libs: "pg_cron, pg_stat_statements, auto_explain, pgaudit, pg_wait_sampling, pg_qualstats"
+
+    # Authoritative PG + Patroni DCS parameters (W0 A-4 + W1 verified alignment)
+    pg_parameters:
+      max_connections: 150
+      shared_buffers: "3GB"
+      effective_cache_size: "8GB"
+      work_mem: "16MB"
+      maintenance_work_mem: "512MB"
+      random_page_cost: 1.1
+      cron.database_name: app_db
+      cron.timezone: "UTC"
+      compute_query_id: "on"
+      track_io_timing: "on"
+      track_functions: "pl"
+      pg_stat_statements.track: "top"
+      pg_stat_statements.max: 10000
+      idle_in_transaction_session_timeout: "10min"
+      log_lock_waits: "on"
+      deadlock_timeout: "1s"
+      log_temp_files: "64MB"
+      log_statement: "ddl"
+      log_connections: "on"
+      log_disconnections: "on"
+      log_min_duration_statement: "500ms"
+      auto_explain.log_min_duration: "1s"
+      auto_explain.log_analyze: "off"
+      auto_explain.log_parameter_max_length: 0
+      pgaudit.log: "ddl, role"
+      pgaudit.log_parameter: "off"
+      pgaudit.log_relation: "on"
+      pgaudit.role: "auditor"
+
+    # Explicitly disable vibe & redis modules by default
+    vibe_enabled: false
+    redis_enabled: false
+
+    # Observability retention baseline (VictoriaMetrics / Logs / Traces)
+    grafana_anon_enabled: false
+    vmetrics_options: "-retentionPeriod=30d"
+    vlogs_options: "-retentionPeriod=180d -retention.maxDiskSpaceUsageBytes=32GiB"
+    vtraces_options: "-retentionPeriod=7d -retention.maxDiskSpaceUsageBytes=4GiB"
+
+    # Infra portal (bound to internal/SSH tunnel; never expose anonymously)
+    infra_portal:
+      home: { domain: i.pigsty }
+      grafana: { domain: g.pigsty, endpoint: "${admin_ip}:3000", websocket: true }
+      vmetrics: { domain: p.pigsty, endpoint: "${admin_ip}:8428" }
+
+    # Passwords injected from OpenBao KV v2 at render time (zero literals in repo)
+    grafana_admin_password: "${GRAFANA_ADMIN_PASSWORD}"
+    grafana_view_password: "${GRAFANA_VIEW_PASSWORD}"
+    pg_admin_password: "${PG_ADMIN_PASSWORD}"
+    pg_monitor_password: "${PG_MONITOR_PASSWORD}"
+    pg_replication_password: "${PG_REPLICATION_PASSWORD}"
+    patroni_password: "${PATRONI_PASSWORD}"
+    haproxy_admin_password: "${HAPROXY_ADMIN_PASSWORD}"
+    etcd_root_password: "${ETCD_ROOT_PASSWORD}"

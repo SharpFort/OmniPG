@@ -39,5 +39,6 @@ systemctl stop grafana-server 2>/dev/null || true
 log_info "Grafana 已停止"
 
 echo ""
-log_info "核心服务（PG/Redis/etcd）保持运行"
-log_info "如需完全停止：systemctl stop postgresql@18-main redis-server etcd nginx haproxy"
+PG_VERSION="${PG_VERSION:-19}"
+log_info "核心服务（PG/etcd）保持运行"
+log_info "如需完全停止：systemctl stop patroni || systemctl stop postgresql@${PG_VERSION}-main; systemctl stop etcd nginx haproxy"
