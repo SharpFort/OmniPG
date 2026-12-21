@@ -56,9 +56,50 @@ all:
           - pgstattuple
         pg_extra_extensions: []
         # Three-plane streamlined 10 roles + Platform IdP roles (Appendix B.2)
+        # ORDER MATTERS: Define all NOLOGIN target roles FIRST, then LOGIN roles
+        # that reference them via `roles: [...]` (prevents `role does not exist`).
         # Removed legacy roles: role_guest, editor, role_editor, viewer, role_super_admin
         pg_users:
-          # --- Auth connection roles (3): LOGIN NOINHERIT + safeupdate per session ---
+          # --- 1) NOLOGIN target roles (define first) ---
+          - name: app_owner
+            nologin: true
+            comment: "Owner of all business schemas, tables, views, and functions"
+          - name: auditor
+            nologin: true
+            comment: "pgaudit.role target for object-level auditing"
+          - name: web_anon
+            nologin: true
+            parameters:
+              statement_timeout: "3s"
+              jit: "off"
+            comment: "Public anonymous role (read-only published data)"
+          - name: role_member
+            nologin: true
+            parameters:
+              statement_timeout: "5s"
+              jit: "off"
+            comment: "Authenticated end-user role (own rows & self-service)"
+          - name: role_admin
+            nologin: true
+            parameters:
+              statement_timeout: "30s"
+              jit: "off"
+            comment: "Admin plane operator role"
+          - name: role_files_service
+            nologin: true
+            parameters:
+              statement_timeout: "30s"
+              jit: "off"
+            comment: "Service plane role for media/file workers"
+          - name: omnipg_logto_reader
+            nologin: true
+            bypassrls: true
+            comment: "Owner of platform.* read-only projection views over public.* (BYPASSRLS)"
+          - name: logto_locker
+            nologin: true
+            bypassrls: true
+            comment: "Dedicated TOCTOU FOR KEY SHARE locker role for Logto membership checks"
+          # --- 2) LOGIN roles referencing NOLOGIN targets above ---
           - name: authenticator_public
             login: true
             noinherit: true
@@ -92,35 +133,6 @@ all:
               session_preload_libraries: "safeupdate"
               jit: "off"
             comment: "PostgREST-service auth role (M2M service plane only)"
-          # --- Switched business/admin/service roles (4): NOLOGIN + jit=off ---
-          - name: web_anon
-            nologin: true
-            parameters:
-              statement_timeout: "3s"
-              jit: "off"
-            comment: "Public anonymous role (read-only published data)"
-          - name: role_member
-            nologin: true
-            parameters:
-              statement_timeout: "5s"
-              jit: "off"
-            comment: "Authenticated end-user role (own rows & self-service)"
-          - name: role_admin
-            nologin: true
-            parameters:
-              statement_timeout: "30s"
-              jit: "off"
-            comment: "Admin plane operator role"
-          - name: role_files_service
-            nologin: true
-            parameters:
-              statement_timeout: "30s"
-              jit: "off"
-            comment: "Service plane role for media/file workers"
-          # --- Non-HTTP ops & audit roles (3) ---
-          - name: app_owner
-            nologin: true
-            comment: "Owner of all business schemas, tables, views, and functions"
           - name: app_migrator
             login: true
             noinherit: true
@@ -131,24 +143,12 @@ all:
               lock_timeout: "10s"
               temp_file_limit: "20GB"
             comment: "Migrations and batch jobs (NO safeupdate; SET ROLE app_owner)"
-          - name: auditor
-            nologin: true
-            comment: "pgaudit.role target for object-level auditing"
-          # --- Platform IdP roles (Logto shares app_db.public; NO separate logto DB) ---
           - name: logto
             login: true
             password: "${LOGTO_DB_PASSWORD}"
             privileges: [CREATEROLE]
             connlimit: 30
             comment: "Logto OIDC service account (shares app_db.public; CREATEROLE for tenant roles)"
-          - name: omnipg_logto_reader
-            nologin: true
-            bypassrls: true
-            comment: "Owner of platform.* read-only projection views over public.* (BYPASSRLS)"
-          - name: logto_locker
-            nologin: true
-            bypassrls: true
-            comment: "Dedicated TOCTOU FOR KEY SHARE locker role for Logto membership checks"
         pg_databases:
           - name: app_db
             owner: app_owner
@@ -168,66 +168,34 @@ all:
               - { name: pg_qualstats, schema: ext }
               - { name: pgstattuple }
               # auto_explain & safeupdate do not use CREATE EXTENSION
-        # Clear Pigsty default HBA rules to eliminate {addr: world} (W1 finding)
-        pg_default_hba_rules: []
-        pg_hba_builtin: []
+        # Native Pigsty v4.7.0 HBA syntax (roles/pgsql/templates/pg_hba.conf):
+        # Supports {user, db, addr, auth, title, order} OR {title, role, order, rules: [...]}.
+        # Removes Pigsty's default {user: '${admin}', db: all, addr: world, auth: ssl} rule
+        # while retaining all internal system rules (postgres/replicator/dbuser_monitor/dbuser_dba).
+        pg_default_hba_rules:
+          - { user: "${dbsu}", db: all, addr: local, auth: ident, title: "dbsu access via local os user ident", order: 100 }
+          - { user: "${dbsu}", db: replication, addr: local, auth: ident, title: "dbsu replication from local os ident", order: 150 }
+          - { user: "${repl}", db: replication, addr: localhost, auth: pwd, title: "replicator replication from localhost", order: 200 }
+          - { user: "${repl}", db: replication, addr: intra, auth: pwd, title: "replicator replication from intranet", order: 250 }
+          - { user: "${repl}", db: postgres, addr: intra, auth: pwd, title: "replicator postgres db from intranet", order: 300 }
+          - { user: "${monitor}", db: all, addr: localhost, auth: pwd, title: "monitor from localhost with password", order: 350 }
+          - { user: "${monitor}", db: all, addr: infra, auth: pwd, title: "monitor from infra host with password", order: 400 }
+          - { user: "${admin}", db: all, addr: localhost, auth: pwd, title: "admin from localhost with password", order: 450 }
+          - { user: "${admin}", db: all, addr: intra, auth: pwd, title: "admin from intranet nodes with password", order: 460 }
         pg_hba_rules:
-          # Local loopback (restricted to explicit admin/ops/migrator roles)
-          - type: local
-            database: all
-            user: postgres
-            method: peer
-            comment: "Local superuser peer"
-          - type: host
-            database: app_db
-            user: app_migrator
-            address: 127.0.0.1/32
-            method: scram-sha-256
-            comment: "Local controlled migrations & batch jobs"
-          - type: host
-            database: app_db
-            user: app_migrator
-            address: ::1/128
-            method: scram-sha-256
-            comment: "Local IPv6 controlled migrations & batch jobs"
-          # Three-plane fixed container IPs (Appendix C.2; use hostssl + verify-full in multi-node)
-          - type: host
-            database: app_db
-            user: authenticator_public
-            address: 172.20.0.11/32
-            method: scram-sha-256
-            comment: "PostgREST-public fixed container IP"
-          - type: host
-            database: app_db
-            user: authenticator_admin
-            address: 172.20.0.12/32
-            method: scram-sha-256
-            comment: "PostgREST-admin fixed container IP"
-          - type: host
-            database: app_db
-            user: authenticator_service
-            address: 172.20.0.13/32
-            method: scram-sha-256
-            comment: "PostgREST-service fixed container IP"
-          - type: host
-            database: app_db
-            user: logto
-            address: 172.20.0.9/32
-            method: scram-sha-256
-            comment: "Logto container fixed IP (direct PG 5432)"
-          # Explicit fail-closed rejects at bottom
-          - type: host
-            database: all
-            user: all
-            address: 0.0.0.0/0
-            method: reject
-            comment: "Explicit reject all other IPv4"
-          - type: host
-            database: all
-            user: all
-            address: ::/0
-            method: reject
-            comment: "Explicit reject all other IPv6"
+          - { user: app_migrator, db: app_db, addr: localhost, auth: scram-sha-256, title: "controlled local migrations and batch jobs", order: 1000 }
+          - { user: authenticator_public, db: app_db, addr: 172.20.0.11/32, auth: scram-sha-256, title: "PostgREST-public fixed container IP", order: 1010 }
+          - { user: authenticator_admin, db: app_db, addr: 172.20.0.12/32, auth: scram-sha-256, title: "PostgREST-admin fixed container IP", order: 1020 }
+          - { user: authenticator_service, db: app_db, addr: 172.20.0.13/32, auth: scram-sha-256, title: "PostgREST-service fixed container IP", order: 1030 }
+          - { user: logto, db: app_db, addr: 172.20.0.9/32, auth: scram-sha-256, title: "Logto service account fixed container IP", order: 1040 }
+          - { user: logto_tenant_app_db_default, db: app_db, addr: 172.20.0.9/32, auth: scram-sha-256, title: "Logto default tenant role fixed container IP", order: 1050 }
+          - { user: logto_tenant_app_db_admin, db: app_db, addr: 172.20.0.9/32, auth: scram-sha-256, title: "Logto admin tenant role fixed container IP", order: 1060 }
+          - title: "explicit reject all other IPv4 and IPv6"
+            role: default
+            order: 9999
+            rules:
+              - "host     all                all                0.0.0.0/0          reject"
+              - "host     all                all                ::/0               reject"
 
     infra:
       hosts:

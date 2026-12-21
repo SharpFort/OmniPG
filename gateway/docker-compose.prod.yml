@@ -62,7 +62,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      test: ["CMD", "/bin/postgrest", "--ready"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -114,7 +114,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      test: ["CMD", "/bin/postgrest", "--ready"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -166,7 +166,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      test: ["CMD", "/bin/postgrest", "--ready"]
       interval: 15s
       timeout: 5s
       retries: 3

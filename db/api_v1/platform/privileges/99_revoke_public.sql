@@ -39,9 +39,12 @@ BEGIN
     END LOOP;
 
     -- Minimal bootstrap RPCs for unauthenticated public requests (web_anon)
+    -- NOTE: webhook_logto is ONLY reachable via APISIX after constant-time HMAC-SHA256
+    -- verification and X-Webhook-Verified shared-secret header injection (fail-closed).
     FOREACH fn IN ARRAY ARRAY[
         'api_v1_platform.get_config(text)',
-        'api_v1_platform.get_all_public_configs()'
+        'api_v1_platform.get_all_public_configs()',
+        'api_v1_platform.webhook_logto(jsonb)'
     ] LOOP
         IF to_regprocedure(fn) IS NOT NULL THEN
             EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO web_anon', fn);

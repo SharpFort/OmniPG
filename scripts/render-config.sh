@@ -98,7 +98,7 @@ render_template() {
 import os, re, sys
 
 src, dst, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-preserve = {"admin_ip"}
+preserve = {"admin_ip", "dbsu", "repl", "monitor", "admin"}
 pat = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 missing = []

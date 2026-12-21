@@ -121,3 +121,80 @@
    - 在下游叠加 `deploy/env/*.yaml` 提供 3 平面各自的 `PGRST_*_SCHEMAS`、`PUBLIC/ADMIN/SERVICE_API_RESOURCE` 与 CORS 域名白名单，并在 `gateway/logto/Dockerfile` 的构建参数传入实际管理台 origin。
    - **生产禁止启用 `vibe` / `redis` / `etcd` / Swagger UI / `:9180` Admin API。**
    - 另提醒：本仓 `scripts/init-apisix-routes.sh` 为旧开发态 Traditional 模式脚本（含历史备注），生产已彻底切至 APISIX Standalone YAML（`gateway/apisix/apisix.yaml.tpl`），后续可在 v1.1 清理开发脚本历史注释与 7 个已移除扩展的旧 wiki 页面。
+
+---
+
+## 5. Dispatch #05B-Fix 二次修复实证（5 处 P0/P1 缺陷全量清零）
+
+> 全部修复已提交至 **`feat/pg19-pigsty47-3plane`** 分支（仍未合入 `main`、未打 tag、未碰下游业务仓或子模块指针）。
+
+### 5.1 修复清单与验证结果总表
+
+| # | 级别 | 缺陷 | 修复摘要 | 实证结果 | 判定 |
+| ---: | :---: | :--- | :--- | :--- | :---: |
+| 1 | **P0** | `pigsty.yml.tpl` HBA 格式不符 Pigsty v4.7.0 且缺系统/Logto 租户账号 | 只读核实远端 `/home/admin/pigsty/roles/pgsql/templates/pg_hba.conf` Jinja2 源码（识别 `{user, db, addr, auth, title, order}` 或 `{title, role, order, rules: [...]}`）；重写 `infra/pigsty.yml.tpl` 与 `infra/pigsty.phase2.example.yml`：剔除 `{addr: world}` 放行规则，保留 `postgres`/`replicator`/`dbuser_monitor`/`dbuser_dba`，补齐 `app_migrator`、3× `authenticator_*`、`logto`、`logto_tenant_app_db_default`、`logto_tenant_app_db_admin`，底部显式 `0.0.0.0/0` 与 `::/0` `reject`；`render-config.sh` 保留 Pigsty 内置 `${dbsu}`/`${repl}`/`${monitor}`/`${admin}` | 用远端真实 `roles/pgsql/templates/pg_hba.conf` Jinja2 渲染：`PIGSTY_V47_HBA_RENDER_CHECK=PASS (rules=32)`，无任何 `0.0.0.0/0` 放行，11 个必需账号全部命中 | **PASS** |
+| 2 | **P0** | `pg_users` 顺序引用未建角色 | 重排 `pg_users`：先定义 8 个 `NOLOGIN` 目标角色（`app_owner`, `auditor`, `web_anon`, `role_member`, `role_admin`, `role_files_service`, `omnipg_logto_reader`, `logto_locker`），再定义 5 个 `LOGIN` 角色（`authenticator_public`, `authenticator_admin`, `authenticator_service`, `app_migrator`, `logto`） | `PG_USERS_ORDER=OK`（0 前向引用）；`scripts/render-config.sh development` → **`RENDER_ZERO_DIFF=OK`**；`scripts/check-extensions.sh` 14 项全绿 | **PASS** |
+| 3 | **P0** | `apisix.yaml.tpl` 3 处网关逻辑缺陷（`OPTIONS` 401、覆写 `Prefer`、Webhook 断链/占位符） | ① `admin_api`/`service_api` `phase: access` 首行放行 `OPTIONS` 预检；② 移除 `proxy-rewrite.headers.set.Prefer`，改为 `phase: rewrite` 仅将 `count=exact` 子项替换为 `count=estimated`，保留其余指令且无 `Prefer` 不注入；③ `logto_webhook` 校验 `secret`/`internal_proof` 为空或以 `${` 开头即返回 `503`，清除客户端 `X-Webhook-Verified` 防伪造，经恒定时间 HMAC-SHA256 通过后设 `Accept-Profile`/`Content-Profile: api_v1_platform`、剥离 `Authorization`、注入 `X-Webhook-Verified` 并转发至 `postgrest-public`（`172.20.0.11:3000`）；同步更新 `99_revoke_public.sql` 与 `rpc_webhook_logto.sql`（**实测抓到并修复**外层 `EXCEPTION WHEN OTHERS` 吞掉 `42501` 的 bug，补 `WHEN insufficient_privilege THEN RAISE;`） | APISIX 3.17.0 实测全绿：`OPTIONS` 预检 `200` + `ACAO=https://admin.example.com`；`Prefer` 精准改写保留 `return=representation` 与 `resolution=merge-duplicates`；未传入 `Prefer` 时 `has_prefer=False`；未渲染密钥返回 `503`；E2E 实测未签名+伪造头 `401`、直连绕过 PostgREST `401` (`42501`)、合法 HMAC 穿透 APISIX+PostgREST v14.15+PG 返回 `200 {"ok": true, "ignored": false, "degraded": false}` | **PASS** |
+| 4 | **P1** | PostgREST v14.15 distroless 镜像无 `sh`/`wget` | 实测确认镜像无 `/bin/sh`（`RC=127`），仅提供原生 `--ready`；将 3 个 `postgrest-*` 服务的 `healthcheck.test` 改为 `["CMD", "/bin/postgrest", "--ready"]`（保留 `PGRST_SERVER_HOST=0.0.0.0`） | 实跑 `docker compose up -d`（含 `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`）：**`FIX4_POSTGREST_HEALTHCHECK_STATUS=healthy`**；`trivy config gateway/` → `logto/Dockerfile` **0 HIGH / 0 CRITICAL** | **PASS** |
+| 5 | **P1** | `.github/workflows/ci.yml` 使用不存在的 `dbmate ... up --dry-run` | 移除 `--dry-run`，补齐 CI PG 容器最小角色/schema/`ext` 扩展/Logto `public.*` stub 表初始化，真正执行 `dbmate -e "" --no-dump-schema -d db/migrations/platform up` + `src` + `api_v1` 视图/权限 + 硬断言（`security_invoker=true`、零 `PUBLIC`/`guest`/`anon` 授权、10 条索引、`webhook_logto` 权限） | 远端 PG19 `w5_omnipg_test` 实跑 `dbmate version 2.39.0`：`064` → `078` 全部 15 条迁移 **0 报错通过**；`CI_ASSERT_PASS: views=31, missing_invoker=0, pub_fn=0, pub_v=0, guest_v=0, anon_v=0, mem_sens=0, idx=10, webhook_web_anon_exec=t`；测试完毕已立即销毁隔离库（`CLEANUP_FIX5=OK`） | **PASS** |
+
+### 5.2 关键实证输出摘录
+
+#### Pigsty v4.7.0 Jinja2 真实渲染的 `pg_hba.conf`（32 条有效规则，无 `0.0.0.0/0` 放行）
+```text
+local    all                postgres                              ident
+local    replication        postgres                              ident
+local    replication        replicator                            scram-sha-256
+host     replication        replicator         127.0.0.1/32       scram-sha-256
+host     replication        replicator         ::1/128            scram-sha-256
+host     replication        replicator         10.0.0.0/8         scram-sha-256
+host     replication        replicator         172.16.0.0/12      scram-sha-256
+host     replication        replicator         192.168.0.0/16     scram-sha-256
+host     postgres           replicator         10.0.0.0/8         scram-sha-256
+host     postgres           replicator         172.16.0.0/12      scram-sha-256
+host     postgres           replicator         192.168.0.0/16     scram-sha-256
+local    all                dbuser_monitor                        scram-sha-256
+host     all                dbuser_monitor     127.0.0.1/32       scram-sha-256
+host     all                dbuser_monitor     ::1/128            scram-sha-256
+host     all                dbuser_monitor     127.0.0.1/32       scram-sha-256
+local    all                dbuser_dba                            scram-sha-256
+host     all                dbuser_dba         127.0.0.1/32       scram-sha-256
+host     all                dbuser_dba         ::1/128            scram-sha-256
+host     all                dbuser_dba         10.0.0.0/8         scram-sha-256
+host     all                dbuser_dba         172.16.0.0/12      scram-sha-256
+host     all                dbuser_dba         192.168.0.0/16     scram-sha-256
+local    app_db             app_migrator                          scram-sha-256
+host     app_db             app_migrator       127.0.0.1/32       scram-sha-256
+host     app_db             app_migrator       ::1/128            scram-sha-256
+host     app_db             authenticator_public 172.20.0.11/32     scram-sha-256
+host     app_db             authenticator_admin 172.20.0.12/32     scram-sha-256
+host     app_db             authenticator_service 172.20.0.13/32     scram-sha-256
+host     app_db             logto              172.20.0.9/32      scram-sha-256
+host     app_db             logto_tenant_app_db_default 172.20.0.9/32      scram-sha-256
+host     app_db             logto_tenant_app_db_admin 172.20.0.9/32      scram-sha-256
+host     all                all                0.0.0.0/0          reject
+host     all                all                ::/0               reject
+```
+
+#### APISIX 3.17.0 Standalone + PostgREST v14.15 + PG 实测输出
+```text
+TEST1_ADMIN_OPTIONS: status=200 acao=https://admin.example.com
+TEST2_ADMIN_NO_JWT: status=401 body={"error":"missing_bearer_token"}
+TEST3_SERVICE_OPTIONS: status=200
+TEST4_PREFER_SURGICAL: status=200 prefer='return=representation, count=estimated, resolution=merge-duplicates'
+TEST5_NO_PREFER_INJECTED: status=200 has_prefer=False
+TEST6_WEBHOOK_FORGED_UNSIGNED: status=401 body={"error":"invalid_signature"}
+TEST7_WEBHOOK_VALID_HMAC: status=200 accept_profile=api_v1_platform content_profile=api_v1_platform has_auth=False verified_match=True
+TEST8_WEBHOOK_UNRENDERED_SECRET: status=503 body={"error":"webhook_not_configured"}
+ALL_APISIX_LIVE_TESTS=PASS
+
+FIX4_POSTGREST_HEALTHCHECK_STATUS=healthy
+E2E_WEBHOOK_UNSIGNED_FORGED: status=401 body={"error":"invalid_signature"}
+E2E_WEBHOOK_BYPASS_DIRECT_NO_PROOF: status=401 body={"code":"42501","details":null,"hint":null,"message":"Forbidden: missing or invalid internal webhook proof"}
+E2E_WEBHOOK_VALID_HMAC: status=200 body={"ok": true, "ignored": false, "degraded": false}
+FIX3_AND_FIX4_E2E=PASS
+```
+> 注：生产部署时请在数据库侧同步配置 `ALTER DATABASE app_db SET app.webhook_internal_secret = '<FROM_OPENBAO>';`（与 APISIX `apisix.yaml` 注入的 `WEBHOOK_INTERNAL_SECRET` 同源），以启用双层防绕过校验；`rpc_webhook_logto` 使用 `WHEN insufficient_privilege THEN RAISE;` 保证直连绕过绝不被外层异常吞为 `200 ok:false`。
+
+#### PostgREST v14.15 镜像兼容性备忘
+- 当未显式设置 `PGRST_SERVER_HOST` 时（默认 `"!4"`），`/bin/postgrest --ready` 会报错：`The '--ready' flag cannot be used when server-host is configured as "!4"`；显式设置 `PGRST_SERVER_HOST: "0.0.0.0"`（已在 `gateway/docker-compose.prod.yml` 固化）后 exec-form `["CMD", "/bin/postgrest", "--ready"]` 正常判定 `healthy`。

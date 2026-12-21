@@ -27,7 +27,13 @@ global_rules:
 
 routes:
   # ---------------------------------------------------------------------------
-  # Webhook: Logto -> PostgREST (constant-time HMAC-SHA256 verification)
+  # Webhook: Logto -> APISIX HMAC-SHA256 -> PostgREST-public (web_anon)
+  # Contract:
+  #   - Clients cannot spoof X-Webhook-Verified (always stripped before verify).
+  #   - Fail-closed 503 if signing secret or internal proof is missing/unrendered.
+  #   - After constant-time HMAC-SHA256 passes, forwards to postgrest-public
+  #     (172.20.0.11:3000) with Accept-Profile/Content-Profile=api_v1_platform
+  #     and injects X-Webhook-Verified (checked in-DB when GUC is configured).
   # ---------------------------------------------------------------------------
   - id: logto_webhook
     hosts: ["${PUBLIC_API_HOST}"]
@@ -37,13 +43,20 @@ routes:
     upstream:
       type: roundrobin
       nodes:
-        "172.20.0.13:3000": 1
+        "172.20.0.11:3000": 1
     plugins:
       limit-req:
         rate: 20
         burst: 40
         key: remote_addr
         rejected_code: 429
+      proxy-rewrite:
+        headers:
+          set:
+            Accept-Profile: "api_v1_platform"
+            Content-Profile: "api_v1_platform"
+          remove:
+            - "Authorization"
       serverless-pre-function:
         phase: access
         functions:
@@ -52,8 +65,13 @@ routes:
               local core = require("apisix.core")
               local hmac_mod = require("resty.openssl.hmac")
               local str = require("resty.string")
+              local bit = require("bit")
+              -- Always clear client-supplied internal header to prevent spoofing
+              ngx.req.clear_header("X-Webhook-Verified")
               local secret = "${LOGTO_WEBHOOK_SIGNING_KEY}"
-              if secret == "" then
+              local internal_proof = "${WEBHOOK_INTERNAL_SECRET}"
+              if secret == "" or secret:sub(1, 2) == "${"
+                 or internal_proof == "" or internal_proof:sub(1, 2) == "${" then
                 return 503, { error = "webhook_not_configured" }
               end
               local sig = core.request.header(ctx, "logto-signature-sha-256")
@@ -75,10 +93,11 @@ routes:
               if diff ~= 0 then
                 return 401, { error = "invalid_signature" }
               end
+              ngx.req.set_header("X-Webhook-Verified", internal_proof)
             end
 
   # ---------------------------------------------------------------------------
-  # Plane 1: Public C-end API (rate-limited, strip Prefer: count=exact, CORS allowlist)
+  # Plane 1: Public C-end API (rate-limited, surgical Prefer rewrite, CORS)
   # ---------------------------------------------------------------------------
   - id: public_api
     hosts: ["${PUBLIC_API_HOST}"]
@@ -95,35 +114,44 @@ routes:
         allow_headers: "Authorization,Content-Type,Accept-Profile,Content-Profile,Prefer,Range,Range-Unit,traceparent"
         allow_credential: false
         max_age: 3600
-      proxy-rewrite:
-        headers:
-          set:
-            Prefer: "count=estimated"
       limit-req:
         rate: 50
         burst: 100
         key: remote_addr
         rejected_code: 429
       serverless-pre-function:
-        phase: log
+        phase: rewrite
         functions:
           - |
             return function(conf, ctx)
-              local core = require("apisix.core")
-              -- Emit structured audit context with masked JWT sub (no raw token/PII)
-              local accept_profile = core.request.header(ctx, "accept-profile") or ""
-              local traceparent = core.request.header(ctx, "traceparent") or ""
-              local auth = core.request.header(ctx, "authorization") or ""
-              local sub_tag = "anon"
-              if auth ~= "" then
-                sub_tag = "bearer"
+              -- Surgically downgrade ONLY count=exact -> count=estimated inside Prefer,
+              -- preserving return=representation, resolution=*, params=*, etc.
+              -- Do NOT inject Prefer if the client did not send one.
+              local raw = ngx.req.get_headers()["prefer"]
+              if not raw then
+                return
               end
-              core.log.info("plane=public profile=", accept_profile,
-                            " traceparent=", traceparent, " auth=", sub_tag)
+              local parts = {}
+              local list = (type(raw) == "table") and raw or { raw }
+              local changed = false
+              for _, entry in ipairs(list) do
+                for tok in tostring(entry):gmatch("[^,]+") do
+                  local trimmed = tok:match("^%s*(.-)%s*$")
+                  if trimmed:lower():match("^count%s*=%s*exact$") then
+                    parts[#parts + 1] = "count=estimated"
+                    changed = true
+                  elseif trimmed ~= "" then
+                    parts[#parts + 1] = trimmed
+                  end
+                end
+              end
+              if changed then
+                ngx.req.set_header("Prefer", table.concat(parts, ", "))
+              end
             end
 
   # ---------------------------------------------------------------------------
-  # Plane 2: Admin API (IP allowlist + strict CORS + JWT aud/iss/exp check)
+  # Plane 2: Admin API (OPTIONS bypass + IP allowlist + strict CORS + JWT check)
   # ---------------------------------------------------------------------------
   - id: admin_api
     hosts: ["${ADMIN_API_HOST}"]
@@ -153,9 +181,12 @@ routes:
         functions:
           - |
             return function(conf, ctx)
+              -- Allow CORS preflight through without requiring Authorization header
+              if ngx.req.get_method() == "OPTIONS" then
+                return
+              end
               local core = require("apisix.core")
               local cjson = require("cjson.safe")
-              -- Enforce bearer presence & iss/aud/exp pre-check (signature verified by PostgREST JWKS)
               local auth = core.request.header(ctx, "authorization")
               if not auth or not auth:match("^Bearer%s+") then
                 return 401, { error = "missing_bearer_token" }
@@ -184,13 +215,12 @@ routes:
               if not payload.exp or payload.exp < ngx.time() then
                 return 401, { error = "token_expired" }
               end
-              -- Attach masked sub for downstream structured logs
               local sub = tostring(payload.sub or "")
               ctx.masked_sub = (#sub > 6) and (sub:sub(1, 3) .. "..." .. sub:sub(-3)) or "***"
             end
 
   # ---------------------------------------------------------------------------
-  # Plane 3: Service M2M API (internal/tunnel allowlist + JWT aud/iss/exp check)
+  # Plane 3: Service M2M API (OPTIONS bypass + internal allowlist + JWT check)
   # ---------------------------------------------------------------------------
   - id: service_api
     hosts: ["${SERVICE_API_HOST}"]
@@ -214,6 +244,10 @@ routes:
         functions:
           - |
             return function(conf, ctx)
+              -- Allow CORS preflight through without requiring Authorization header
+              if ngx.req.get_method() == "OPTIONS" then
+                return
+              end
               local core = require("apisix.core")
               local cjson = require("cjson.safe")
               local auth = core.request.header(ctx, "authorization")
