@@ -10,10 +10,27 @@ SECURITY DEFINER
 SET search_path = platform, ext, pg_temp
 AS $$
 DECLARE
-    v_event  text := $1->>'event';
-    v_log_id uuid;
-    v_failed boolean := false;
+    v_event    text := $1->>'event';
+    v_log_id   uuid;
+    v_failed   boolean := false;
+    v_expected text := NULLIF(current_setting('app.webhook_internal_secret', true), '');
+    v_hdrs     jsonb;
+    v_got      text;
 BEGIN
+    -- Defense-in-depth: if app.webhook_internal_secret GUC is configured, require
+    -- exact X-Webhook-Verified header injected by APISIX after HMAC-SHA256 verification.
+    IF v_expected IS NOT NULL THEN
+        BEGIN
+            v_hdrs := COALESCE(NULLIF(current_setting('request.headers', true), ''), '{}')::jsonb;
+            v_got := v_hdrs->>'x-webhook-verified';
+        EXCEPTION WHEN OTHERS THEN
+            v_got := NULL;
+        END;
+        IF v_got IS DISTINCT FROM v_expected THEN
+            RAISE EXCEPTION 'Forbidden: missing or invalid internal webhook proof'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
     -- N6: 事件落库（received；日志写入失败不阻断处理）
     BEGIN
         INSERT INTO webhook_event_log (hook_id, event, logto_created, payload)
@@ -51,7 +68,11 @@ BEGIN
     -- degraded 标记 PostSignIn 日志写入失败，ignored 标记非登录事件未处理，
     -- 供 rpc_replay_webhook_event 区分真实处理结果（2026-11-19 修补）
     RETURN jsonb_build_object('ok', true, 'degraded', v_failed, 'ignored', v_event IS DISTINCT FROM 'PostSignIn');
-EXCEPTION WHEN OTHERS THEN
+EXCEPTION
+    WHEN insufficient_privilege THEN
+        -- Never swallow internal webhook proof failures into 200 ok:false
+        RAISE;
+    WHEN OTHERS THEN
     BEGIN
         -- 外层异常会回滚函数体内全部写入（含 :19 的事件行 INSERT）——v_log_id 已失效，
         -- 不能按其 UPDATE（2026-11-19 修补），必须重新插入一条 error 记录

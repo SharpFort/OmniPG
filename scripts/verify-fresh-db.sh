@@ -6,14 +6,14 @@
 #   默认 scratch 库名: app_db_verify（保留复用，每次验证 DROP+重建）
 # 流程:
 #   [1] DROP+CREATE scratch 库（WITH FORCE 终止残留会话）
-#   [2] superuser 建扩展（内联最小集：pgcrypto/pg_net/pgtap；权威 = Pigsty infra/*.yml）
+#   [2] superuser 建扩展（内联最小集：pgcrypto/pg_idkit/pgtap；权威 = Pigsty infra/pigsty.yml.tpl）
 #   [3] app_owner: 02-schemas.sql + src types（枚举前置，bootstrap 子集）
 #   [4] dbmate up（064-066 基线）
 #   [5] apply-src 全量（幂等重放，含 §6.3 扫描）
 #   [6] apply-src 二遍（幂等验证）
 #   [7] 与参照库（app_db）结构比对（表/列/约束/种子/函数/视图/触发器/策略/索引）
 #   [8] pgTAP（tests/platform，需 pg_prove）
-# 环境: PGPASSWORD 自动从 gateway/.env 提取；参照库 REF_DB（默认 app_db）
+# 环境: 优先使用环境变量 DB_PASSWORD 或 PGSERVICE；未设时才回退读取 gateway/.env（gitignored）
 # 注: 生产 Pigsty 无 sudo 时，用 PG_SUPER_CMD/PG_SUPER_POSTGRES_CMD 覆盖超级用户执行方式
 #     （如 PG_SUPER_CMD='psql "postgres://dbuser_dba:xxx@host:5432/${DB_NAME}"'）
 # =============================================================================
@@ -38,9 +38,21 @@ if [ "$DB_NAME" == "$REF_DB" ]; then
     exit 1
 fi
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-DB_PASSWORD=$(sed -n 's/^DB_PASSWORD=//p' "$REPO_DIR/gateway/.env" | tr -d '\r')
-DB_PASSWORD_ENC=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$DB_PASSWORD")
-URI="postgres://app_owner:${DB_PASSWORD_ENC}@127.0.0.1:5432/${DB_NAME}?sslmode=disable"
+if [ -n "${PGSERVICE:-}" ]; then
+    URI="service=${PGSERVICE}"
+    DB_PASSWORD=""
+else
+    DB_PASSWORD="${DB_PASSWORD:-}"
+    if [ -z "$DB_PASSWORD" ] && [ -f "$REPO_DIR/gateway/.env" ]; then
+        DB_PASSWORD=$(sed -n 's/^DB_PASSWORD=//p' "$REPO_DIR/gateway/.env" | tr -d '\r')
+    fi
+    if [ -z "$DB_PASSWORD" ]; then
+        echo "❌ 缺少 DB_PASSWORD（请通过环境变量、OpenBao 渲染或 PGSERVICE 提供）" >&2
+        exit 1
+    fi
+    DB_PASSWORD_ENC=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$DB_PASSWORD")
+    URI="postgres://app_owner:${DB_PASSWORD_ENC}@127.0.0.1:5432/${DB_NAME}?sslmode=disable"
+fi
 SUPER_CMD=${PG_SUPER_CMD:-"sudo -u postgres psql -d ${DB_NAME}"}
 SUPER_POSTGRES_CMD=${PG_SUPER_POSTGRES_CMD:-"sudo -u postgres psql -d postgres"}
 
@@ -61,14 +73,11 @@ $SUPER_POSTGRES_CMD -q -c "CREATE DATABASE ${DB_NAME} OWNER app_owner;"
 echo ""
 echo "[2/8] superuser 建扩展（内联最小集，权威 = Pigsty）..."
 $SUPER_CMD -q -v ON_ERROR_STOP=1 <<'SQL'
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-CREATE EXTENSION IF NOT EXISTS "pg_net";
-CREATE EXTENSION IF NOT EXISTS "pgtap";
--- 40 号方案：扩展迁出 public → ext（Logto 独占 public；[3] 的 02-schemas 幂等建 ext）
---   此处 superuser 先建 ext 再 ALTER，保证 [4]-[8] 阶段 ext 内函数可解析
 CREATE SCHEMA IF NOT EXISTS ext;
-ALTER EXTENSION "pgcrypto" SET SCHEMA ext;
-ALTER EXTENSION "pgtap" SET SCHEMA ext;
+CREATE EXTENSION IF NOT EXISTS "pgcrypto" SCHEMA ext;
+CREATE EXTENSION IF NOT EXISTS "pg_trgm" SCHEMA ext;
+CREATE EXTENSION IF NOT EXISTS "pg_idkit" SCHEMA ext;
+CREATE EXTENSION IF NOT EXISTS "pgtap" SCHEMA ext;
 -- 02-schemas 由 app_owner 执行（COMMENT ON SCHEMA ext 需要 owner），把 ext 所有权交给 app_owner
 ALTER SCHEMA ext OWNER TO app_owner;
 SQL

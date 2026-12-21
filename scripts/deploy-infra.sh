@@ -4,7 +4,7 @@
 # 用法:
 #   ./scripts/deploy-infra.sh all <environment>        # Phase 1 单机全栈
 #   ./scripts/deploy-infra.sh db <environment>         # Phase 2 DB 服务器（pgsql/infra/etcd/vibe）
-#   ./scripts/deploy-infra.sh gateway <environment>    # Phase 2 网关服务器（node/docker/redis）
+#   ./scripts/deploy-infra.sh gateway <environment>    # Phase 2 gateway server (node/docker; Redis optional/disabled)
 # 多机部署时用 LIMIT 环境变量指定本机 IP（ansible -l 主机限制，默认 127.0.0.1）：
 #   LIMIT=10.0.0.10 ./scripts/deploy-infra.sh db production
 # 2026-08-20：部署前自动执行 scripts/render-config.sh（.env / pigsty.yml / userlist.txt 三处一致，
@@ -56,7 +56,7 @@ if [ -d "$HOME/pigsty" ]; then
 else
     echo "  ⚠️ Pigsty 未安装，开始下载..."
     cd "$HOME"
-    curl -fsSL https://pigsty.cc/get | bash -s v4.4.0
+    curl -fsSL https://pigsty.cc/get | bash -s "${PIGSTY_VERSION:-v4.7.0}"
     cd "$HOME/pigsty"
     echo "  ✅ Pigsty 下载完成"
 fi
@@ -87,18 +87,7 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "db" ]; then
         sudo chmod 640 /etc/pgbouncer/userlist.txt
         echo "  ✅ userlist.txt 已复制"
     fi
-    if [ -f "$PROJECT_DIR/infra/redis.conf" ]; then
-        # 批次2d前置修复：redis.conf 原在此处（剧本执行前）无条件复制——
-        # (a) Redis 仅由 gateway 模式的 redis.yml 部署，all/db 模式的新机 /etc/redis
-        #     不存在，sudo cp 直接报错并在 set -e 下中止部署；
-        # (b) 剧本执行前覆盖会被 Pigsty redis 模块的模板再次覆盖，复制时机应在剧本后
-        if [ -d /etc/redis ]; then
-            sudo cp "$PROJECT_DIR/infra/redis.conf" /etc/redis/redis.conf
-            echo "  ✅ redis.conf 已复制（注意：如后续 redis.yml 剧本运行会以 Pigsty 模板覆盖，gateway 模式末尾会重新同步）"
-        else
-            echo "  ⚠️ /etc/redis 不存在（Redis 未部署）——跳过 redis.conf 复制；gateway 模式部署 Redis 后会自动同步"
-        fi
-    fi
+    # Redis is disabled by default (ADR-07); no redis.conf sync needed
 fi
 
 # 4. 执行官方剧本（单文件 inventory + ansible 主机限制）
@@ -131,7 +120,7 @@ case "$MODE" in
         done
         ;;
     gateway)
-        for pb in node.yml docker.yml redis.yml; do
+        for pb in node.yml docker.yml; do
             if [ -f "./$pb" ]; then
                 echo "  ▶ $pb -l $LIMIT ..."
                 ./$pb -l "$LIMIT"
@@ -140,11 +129,6 @@ case "$MODE" in
                 echo "  ⚠️ $pb 不存在，跳过"
             fi
         done
-        # 批次2d前置：redis.conf 须在 redis.yml 之后再同步（剧本模板会覆盖先复制的版本）
-        if [ -f "$PROJECT_DIR/infra/redis.conf" ] && [ -d /etc/redis ]; then
-            sudo cp "$PROJECT_DIR/infra/redis.conf" /etc/redis/redis.conf
-            echo "  ✅ redis.conf 已在剧本后同步"
-        fi
         ;;
     *)
         echo "  ❌ 未知模式: $MODE (可选: all, db, gateway)"
@@ -178,8 +162,8 @@ else
     echo "  ⏭️ PostgreSQL/pgBouncer: gateway 模式跳过"
 fi
 
-# Redis（仅 gateway/all 模式部署了 Redis；db 模式跳过）
-if [ "$MODE" != "db" ]; then
+# Redis (optional; disabled by default)
+if [ "${ENABLE_REDIS:-0}" = "1" ] && [ "$MODE" != "db" ]; then
     if redis-cli ping 2>/dev/null | grep -q PONG; then
         echo "  ✅ Redis: PONG"
     else
@@ -187,7 +171,7 @@ if [ "$MODE" != "db" ]; then
         ERRORS=$((ERRORS+1))
     fi
 else
-    echo "  ⏭️ Redis: db 模式跳过"
+    echo "  ⏭️ Redis: disabled by default"
 fi
 
 # etcd（仅 all/db 模式部署 etcd 剧本；gateway 模式跳过——2026-11-19 批次2d 修复）

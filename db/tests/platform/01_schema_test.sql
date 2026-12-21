@@ -115,7 +115,7 @@ SELECT ok((SELECT count(*) FROM pg_constraint WHERE conname='department_organiza
 SELECT ok((SELECT count(*) FROM pg_constraint WHERE conname='position_tenant_id_fk') = 1, 'position.tenant_id FK → public.tenants(id)');
 SELECT ok((SELECT count(*) FROM pg_constraint WHERE conname='position_organization_id_fk') = 1, 'position.organization_id FK → public.organizations(id)');
 
--- 8. Casdoor 时代表已移除
+-- 8. 历史遗留镜像表已移除
 SELECT hasnt_table('casdoor_user_mirror');
 SELECT hasnt_table('sys_role');
 SELECT hasnt_table('sys_user');

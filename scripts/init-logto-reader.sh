@@ -69,10 +69,10 @@ DO $$ DECLARE v_rel text; BEGIN
   END LOOP;
 END $$;
 
--- ALTER OWNER 会清掉旧 owner（app_owner）的授权，重新授给业务 owner
+-- ALTER OWNER 会清掉旧 owner（app_owner）的授权，重新授给业务 owner（含 GRANT OPTION 以支持 api_v1_platform security_invoker 视图授权）
 GRANT SELECT ON platform.users, platform.tenants, platform.organizations, platform.role, platform.tenant_role,
               platform.user_tenants, platform.user_role, platform.v_logto_login_events
-  TO app_owner;
+  TO app_owner WITH GRANT OPTION;
 
 -- D26: 业务侧 FK 指向 Logto 基表所需的 REFERENCES 权限（仅约束创建所需，非 DML）
 GRANT REFERENCES ON public.users, public.organizations, public.roles, public.organization_roles, public.tenants

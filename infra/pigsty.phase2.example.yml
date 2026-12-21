@@ -1,199 +1,124 @@
 # =============================================================================
-# OmniPG Phase 2b 多机部署示例（草案，2026-08-20；**未启用**，仅供规划参考，不作为部署依据）
-#   - 以 infra/pigsty.yml 为基准派生，差异仅：各组 hosts 换成真实 IP、redis 归属网关机
-#   - 角色划分（占位 IP，落地时替换为实际内网 IP）：
-#       DB 机   10.0.0.10 : pg_omnipg / infra / etcd / vibe（兼管理节点，admin_ip）
-#       网关机  10.0.0.20 : redis / docker（compose 应用容器在其上运行，Redis 随网关机 2026-08-20 决策）
-#       前端机  10.0.0.30 : 不进 Pigsty（Nginx 静态站，见 wiki/03-部署指南/多节点与CICD演进.md §5.2/§6.4）
-#   - 部署方式（管理节点集中执行，单文件 + 官方剧本 + -l 主机限制）：
-#       ./pgsql.yml -l 10.0.0.10 && ./infra.yml -l 10.0.0.10 && ./etcd.yml -l 10.0.0.10
-#       ./node.yml -l 10.0.0.20 && ./docker.yml -l 10.0.0.20 && ./redis.yml -l 10.0.0.20
-#   - 密码占位符（${DB_PASSWORD} 等）由 scripts/render-config.sh + CI GitHub Secrets 注入
-#   - 启用步骤：替换占位 IP → 校验 pg_hba 网段（按最小权限收窄，见 §7 决策 3）→
-#       node_firewall_public_port 按角色收敛（组级 vars，见 §5.4）→ 管理节点复制本文件为
-#       ~/pigsty/pigsty.yml → 按角色跑剧本 → 网关容器 DB_HOST 改 DB 机内网 IP
-#   权威说明：wiki/03-部署指南/多节点与CICD演进.md
+# OmniPG Phase 2 Multi-Node Example (Pigsty v4.7.0 + PG19 + 3-plane)
+# Derived from infra/pigsty.yml.tpl (single source of truth).
+# Multi-node differences:
+#   - Replace RFC 1918 placeholder IPs with actual private VPC IPs.
+#   - Change pg_hba_rules from `host` to `hostssl` with sslmode=verify-full
+#     and OpenBao PKI certificates matching pg_sans.
+#   - Redis and vibe remain disabled by default.
 # =============================================================================
 all:
-
   children:
-
-    pg_omnipg:
+    pg-meta:
       hosts:
         10.0.0.10: { pg_seq: 1, pg_role: primary }
       vars:
-        pg_cluster: pg_omnipg
+        pg_cluster: pg-meta
+        node_cluster: pg-meta
         pg_extensions:
           - pgcrypto
-          - pg_net
-          - pgtap
-          - pg_graphql
           - pg_cron
-          # ---- 2026-08-05 新增（24-扩展引入分析 决策）----
-          - safeupdate            # P0 防误删（需 shared_preload，装包后需 edit-config 加 preload + 重启）
-          - plpgsql_check         # P0 静态检查
-          - pg_jsonschema         # P0 update_config 校验
-          - omni_csv              # P0 export/import_csv 重写
-          - pgmemento             # P1 审计时间旅行（试点）
-          - pg_mockable           # P1 pgtap 配套单测
-          - jsquery               # P1 JSONB 查询语言
-          - index_advisor         # P1 索引建议工具
-          - pg_repack             # P1 膨胀治理
-        pg_users:
-          - name: app_owner
-            password: ${DB_PASSWORD}
-            pgbouncer: true
-            privileges: CREATEDB
-            comment: 'app owner'
-          - name: authenticator
-            password: ${AUTHENTICATOR_PASSWORD}
-            pgbouncer: true
-            comment: 'PostgREST auth role'
-          - name: web_anon
-            comment: 'PostgREST anonymous role (NOLOGIN)'
-          - name: logto
-            password: ${LOGTO_DB_PASSWORD}
-            comment: 'Logto OIDC service account（与业务库同机同集群，2026-08-20 决策）'
+          - postgis
+          - pg_trgm
+          - pg_idkit
+          - pg_stat_statements
+          - auto_explain
+          - pgaudit
+          - pg_repack
+          - plpgsql_check
+          - safeupdate
+          - pg_wait_sampling
+          - pg_qualstats
+          - pgstattuple
         pg_databases:
           - name: app_db
             owner: app_owner
-            comment: 'OmniPG main database'
+            schemas: [ext, platform, api_v1_platform]
             extensions:
-              - { name: pgcrypto }
-              - { name: pg_net }
-              - { name: pgtap }
-              - { name: pg_graphql }
+              - { name: pgcrypto, schema: ext }
+              - { name: postgis, schema: ext }
+              - { name: pg_trgm, schema: ext }
+              - { name: pg_idkit, schema: ext }
               - { name: pg_cron }
-              # ---- 2026-08-05 新增（24-扩展引入分析 决策）----
-              - { name: plpgsql_check }
-              - { name: pg_jsonschema }
-              - { name: omni_csv }
-              - { name: pgmemento }
-              - { name: pg_mockable }
-              - { name: jsquery }
-              - { name: index_advisor }
+              - { name: pg_stat_statements }
+              - { name: pgaudit, schema: ext }
               - { name: pg_repack }
-              # 注: safeupdate 无需 CREATE EXTENSION（Load=是 Create=否），仅装包 + preload
-          - name: logto
-            owner: logto
-            comment: 'Logto OIDC 数据库（与业务库同机同集群，2026-08-20 决策；直连 5433，不经 pgbouncer）'
-        pg_hba_builtin: []  # 禁用内置规则，使用自定义规则
+              - { name: plpgsql_check, schema: ext }
+              - { name: pg_wait_sampling, schema: ext }
+              - { name: pg_qualstats, schema: ext }
+              - { name: pgstattuple }
+        # Native Pigsty v4.7.0 HBA syntax (use hostssl + OpenBao PKI certs in multi-node)
+        pg_default_hba_rules:
+          - { user: "${dbsu}", db: all, addr: local, auth: ident, title: "dbsu access via local os user ident", order: 100 }
+          - { user: "${dbsu}", db: replication, addr: local, auth: ident, title: "dbsu replication from local os ident", order: 150 }
+          - { user: "${repl}", db: replication, addr: localhost, auth: pwd, title: "replicator replication from localhost", order: 200 }
+          - { user: "${repl}", db: replication, addr: intra, auth: pwd, title: "replicator replication from intranet", order: 250 }
+          - { user: "${repl}", db: postgres, addr: intra, auth: pwd, title: "replicator postgres db from intranet", order: 300 }
+          - { user: "${monitor}", db: all, addr: localhost, auth: pwd, title: "monitor from localhost with password", order: 350 }
+          - { user: "${monitor}", db: all, addr: infra, auth: pwd, title: "monitor from infra host with password", order: 400 }
+          - { user: "${admin}", db: all, addr: localhost, auth: pwd, title: "admin from localhost with password", order: 450 }
+          - { user: "${admin}", db: all, addr: intra, auth: pwd, title: "admin from intranet nodes with password", order: 460 }
         pg_hba_rules:
-          - type: host
-            database: all
-            user: all
-            address: 127.0.0.1/32
-            method: scram-sha-256
-            comment: 'local IPv4'
-          - type: host
-            database: all
-            user: all
-            address: ::1/128
-            method: scram-sha-256
-            comment: 'local IPv6'
-          - type: host
-            database: all
-            user: all
-            address: 172.17.0.0/16
-            method: scram-sha-256
-            comment: 'Docker bridge'
-          - type: host
-            database: all
-            user: all
-            address: 172.20.0.0/16
-            method: scram-sha-256
-            comment: 'Docker app-net'
-          - type: host
-            database: all
-            user: all
-            address: 10.0.0.0/8
-            method: scram-sha-256
-            comment: '内网 (Phase 2 过渡网段，落地时按最小权限收窄为具体网段/主机，2026-08-20 决策)'
-
+          - { user: app_migrator, db: app_db, addr: 10.0.0.10/32, auth: ssl, title: "controlled migrations over TLS", order: 1000 }
+          - { user: authenticator_public, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "PostgREST-public over TLS", order: 1010 }
+          - { user: authenticator_admin, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "PostgREST-admin over TLS", order: 1020 }
+          - { user: authenticator_service, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "PostgREST-service over TLS", order: 1030 }
+          - { user: logto, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "Logto service account over TLS", order: 1040 }
+          - { user: logto_tenant_app_db_default, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "Logto default tenant role over TLS", order: 1050 }
+          - { user: logto_tenant_app_db_admin, db: app_db, addr: 10.0.0.20/32, auth: ssl, title: "Logto admin tenant role over TLS", order: 1060 }
+          - title: "explicit reject all other IPv4 and IPv6"
+            role: default
+            order: 9999
+            rules:
+              - "host     all                all                0.0.0.0/0          reject"
+              - "host     all                all                ::/0               reject"
     infra:
       hosts:
         10.0.0.10: { infra_seq: 1 }
       vars:
-        repo_enabled: false
-        nginx_enabled: true
-        grafana_enabled: true
-        victoriametrics_enabled: true
-        victorialogs_enabled: true
-        victoriatraces_enabled: true
-        dnsmasq_enabled: true
-        chrony_enabled: true
-
+        grafana_anon_enabled: false
     etcd:
       hosts:
         10.0.0.10: { etcd_seq: 1 }
       vars:
         etcd_cluster: etcd
-        etcd_safeguard: false
-
-    # Redis：Pigsty REDIS 模块统一管理（standalone 原生部署，不进 Docker，2026-08-20 决策）
-    # 多机时默认随网关机（与 deploy-infra.sh gateway 模式一致），Phase 2 定稿实际主机时确认
-    redis:
-      hosts:
-        10.0.0.20: { redis_node: 1, redis_instances: { 6379: {} } }
-      vars:
-        redis_cluster: redis
-        redis_mode: standalone
-        redis_exporter_enabled: true
-
+        etcd_safeguard: true
     docker:
       hosts:
         10.0.0.20: { docker_seq: 1 }
-
-    vibe:
-      hosts:
-        10.0.0.10: { vibe_seq: 1 }
       vars:
-        vibe_enabled: true
-        vibe_packages:
-          - claude
-          - nodejs
-        vibe_features:
-          claude_code: true
-
+        docker_daemon_options:
+          log-driver: json-file
+          log-opts:
+            max-size: "20m"
+            max-file: "3"
   vars:
-
-    version: v4.4.0
+    version: v4.7.0
     admin_ip: 10.0.0.10
-    region: china
-    proxy_env:
-      no_proxy: "localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16,*.pigsty,*.aliyun.com,mirrors.*,*.myqcloud.com,*.tsinghua.edu.cn"
-
-    infra_portal:
-      home         : { domain: i.pigsty }
-      grafana      : { domain: g.pigsty, endpoint: "${admin_ip}:3000", websocket: true }
-      vmetrics     : { domain: p.pigsty, endpoint: "${admin_ip}:8428" }
-      pgadmin      : { domain: adm.pigsty, endpoint: "${admin_ip}:8885" }
-      code         : { domain: code.pigsty, endpoint: "${admin_ip}:8080" }
-      jupyter      : { domain: jupyter.pigsty, endpoint: "${admin_ip}:8889" }
-
-    nodename_overwrite: false
-    node_tune: oltp
-    node_etc_hosts: ['${admin_ip} i.pigsty sss.pigsty']
-    node_repo_modules: 'node,infra,pgsql'
-    node_repo_remove: true
-    # Phase 1 单机全栈 + Phase 2 分离（db: 6432/8428/2379；gw: 9080/9180/8082/6379）端口并集
-    # 2026-08-20 端口收敛：9080 为唯一对外端口；9180 仅内网管理（按内网来源放行）；9443 已从列表移除（预留，不映射）
-    # 2026-08-20 决策：单机阶段保留并集；分机后按角色组 vars 收敛（见 wiki/03-部署指南/多节点与CICD演进.md §5.4）
-    node_firewall_public_port: [22, 80, 443, 5432, 6432, 3000, 8428, 2379, 9080, 9180, 8000, 8082, 6379]
-
-    pg_version: 18
-    pg_locale: C.UTF-8
-    pg_lc_collate: C.UTF-8
-    pg_lc_ctype: C.UTF-8
+    region: "${PIGSTY_REGION:-default}"
+    node_timezone: "UTC"
+    node_safeguard: true
+    node_admin_ssh_exchange: false
+    node_repo_modules: "node,infra,pgsql"
+    node_firewall_public_port: [80, 443]
+    pg_version: "${PG_VERSION:-19}"
     pg_conf: oltp.yml
-    pg_safeguard: false
-    pg_packages: [ pgsql-main, pgsql-common ]
-
-    grafana_admin_password: pigsty
-    grafana_view_password: DBUser.Viewer
-    pg_admin_password: DBUser.DBA
-    pg_monitor_password: DBUser.Monitor
-    pg_replication_password: DBUser.Replicator
-    patroni_password: Patroni.API
-    haproxy_admin_password: pigsty
-    etcd_root_password: Etcd.Root
+    pg_checksum: true
+    pg_safeguard: true
+    pg_pwd_enc: scram-sha-256
+    pg_libs: "pg_cron, pg_stat_statements, auto_explain, pgaudit, pg_wait_sampling, pg_qualstats"
+    vibe_enabled: false
+    redis_enabled: false
+    grafana_anon_enabled: false
+    pg_parameters:
+      max_connections: 150
+      cron.database_name: app_db
+      cron.timezone: "UTC"
+      auto_explain.log_analyze: "off"
+      auto_explain.log_parameter_max_length: 0
+      track_functions: "pl"
+      track_io_timing: "on"
+      pgaudit.log: "ddl, role"
+      pgaudit.log_parameter: "off"
+      pgaudit.log_relation: "on"
+      pgaudit.role: "auditor"

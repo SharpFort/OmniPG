@@ -84,35 +84,7 @@ COMMENT ON EXTENSION pg_cron IS 'Job scheduler for PostgreSQL';
 -- Name: graphql; Type: SCHEMA; Schema: -; Owner: -
 --
 
-CREATE SCHEMA graphql;
-
-
---
--- Name: pg_net; Type: EXTENSION; Schema: -; Owner: -
---
-
-CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA public;
-
-
---
--- Name: EXTENSION pg_net; Type: COMMENT; Schema: -; Owner: -
---
-
-COMMENT ON EXTENSION pg_net IS 'Async HTTP';
-
-
---
--- Name: pg_graphql; Type: EXTENSION; Schema: -; Owner: -
---
-
-CREATE EXTENSION IF NOT EXISTS pg_graphql WITH SCHEMA graphql;
-
-
---
--- Name: EXTENSION pg_graphql; Type: COMMENT; Schema: -; Owner: -
---
-
-COMMENT ON EXTENSION pg_graphql IS 'pg_graphql: GraphQL support';
+-- Removed deprecated zero-reference extensions: pg_net, pg_graphql (see Pigsty v4.7.0 extension matrix)
 
 
 
@@ -4641,7 +4613,7 @@ CREATE VIEW public.sys_user WITH (security_invoker='true') AS
 -- Name: VIEW sys_user; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON VIEW public.sys_user IS 'Logto 用户兼容视图（替代 Casdoor 版 casdoor_user_mirror 投影）；security_invoker=true';
+COMMENT ON VIEW public.sys_user IS 'Logto 用户兼容视图（历史镜像投影）；security_invoker=true';
 
 
 --

@@ -1,5 +1,5 @@
 // =============================================================================
-// Swagger UI 多模块 + 四视角实时 ACL 过滤初始化器（OmniPG × citywalk PostgREST）
+// Swagger UI 多模块 + 四视角实时 ACL 过滤初始化器（OmniPG PostgREST）
 // 四层硬隔离第 4 层：
 //   - 通过同源 POST /pgrst-acl 实时拉取当前 Schema 的 PostgreSQL ACL 权限矩阵
 //   - 在顶栏注入四视角胶囊切换器（记忆在 localStorage.cw_swagger_surface）：

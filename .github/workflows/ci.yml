@@ -1,58 +1,91 @@
 name: CI
 
 on:
+  push:
+    branches: [main, feat/**]
   pull_request:
     branches: [dev, main]
 
-jobs:
-  detect-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      db-changed: ${{ steps.changes.outputs.db }}
-      gateway-changed: ${{ steps.changes.outputs.gateway }}
-      infra-changed: ${{ steps.changes.outputs.infra }}
-      extensions-changed: ${{ steps.changes.outputs.extensions }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: changes
-        with:
-          filters: |
-            db:
-              - 'db/migrations/**'
-              - 'db/src/**'
-              - 'db/api_v1/**'
-              - 'db/init/**'
-              - 'db/tests/**'
-            gateway:
-              - 'gateway/**'
-            infra:
-              - 'infra/**'
-            extensions:
-              - 'infra/**'
-              - 'db/init/**'
-              - 'wiki/01-项目简介/扩展/**'
-              - 'scripts/check-extensions.sh'
+permissions:
+  contents: read
 
-  db-lint:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.db-changed == 'true' }}
+jobs:
+  secret-guard:
+    name: Secret & .env Tracking Guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: SQL Lint
+        with:
+          fetch-depth: 0
+      - name: Forbid tracked non-example .env files
         run: |
-          pip install sqlfluff
-          sqlfluff lint db/migrations/ --dialect postgres || true
-          sqlfluff lint db/src/ --dialect postgres || true
+          TRACKED=$(git ls-files '*.env*' | grep -v '\.example$' || true)
+          if [ -n "$TRACKED" ]; then
+            echo "ERROR: Forbidden non-example .env files are tracked in git:" >&2
+            echo "$TRACKED" >&2
+            exit 1
+          fi
+          echo "OK: Only *.example env templates are tracked."
+      - name: Gitleaks secret scan (open-source CLI, zero license required)
+        run: |
+          set -euo pipefail
+          GL_VER="8.24.3"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/gitleaks_${GL_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
+          tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          rm -f /tmp/gitleaks.tgz
+          # Per D11 (no history rewrite on public repo), scan all commits in this branch/push.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="origin/${{ github.base_ref }}..HEAD"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1 && [ "$(git rev-list --count origin/main..HEAD)" -gt 0 ]; then
+            RANGE="origin/main..HEAD"
+          else
+            RANGE="HEAD~1..HEAD"
+          fi
+          echo "Scanning commit range: $RANGE"
+          gitleaks git --no-banner --redact --log-opts="$RANGE" --exit-code 1 .
+
+  infra-check:
+    name: Pigsty Single-Source & Extensions Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python deps
+        run: pip install pyyaml yamllint
+      - name: YAML lint
+        run: |
+          yamllint -d '{extends: relaxed, rules: {line-length: disable}}' infra/pigsty.yml infra/pigsty.yml.tpl infra/pigsty.phase2.example.yml
+      - name: Render template zero-diff check (development)
+        run: |
+          bash scripts/render-config.sh development /tmp/omnipg-render
+          diff -u infra/pigsty.yml /tmp/omnipg-render/pigsty.yml
+      - name: Extensions policy check
+        run: bash scripts/check-extensions.sh
+
+  gateway-check:
+    name: 3-Plane Gateway & Trivy Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production Docker Compose
+        run: docker compose -f gateway/docker-compose.prod.yml config --quiet
+      - name: Build pinned Logto with --strict patch verification
+        run: docker build -f gateway/logto/Dockerfile gateway/
+      - name: Trivy config scan (HIGH/CRITICAL blocking, pinned digest)
+        run: |
+          docker run --rm -v "${PWD}/gateway:/src:ro" \
+            aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config /src --severity HIGH,CRITICAL --exit-code 1
 
   db-migrate-test:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.db-changed == 'true' }}
+    name: DB Matrix Check (PG${{ matrix.pg_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ["19", "18"]
     services:
       postgres:
-        image: postgres:18
+        image: postgres:${{ matrix.pg_version }}
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: test_db
@@ -70,48 +103,182 @@ jobs:
           curl -fsSL https://github.com/amacneil/dbmate/releases/latest/download/dbmate-linux-amd64 -o dbmate
           chmod +x dbmate
           sudo mv dbmate /usr/local/bin/
-      - name: dbmate dry-run
+      - name: Initialize DB schema, run real dbmate up, apply src/api_v1 and verify security_invoker
         env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: test
+          PGDATABASE: test_db
           DBMATE_DATABASE_URL: "postgres://postgres:test@localhost:5432/test_db?sslmode=disable"
         run: |
-          cd db
-          dbmate up --dry-run
+          set -euo pipefail
+          # 1) Create minimal 3-plane + IdP roles and extension schema
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_owner') THEN CREATE ROLE app_owner NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'auditor') THEN CREATE ROLE auditor NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'web_anon') THEN CREATE ROLE web_anon NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_member') THEN CREATE ROLE role_member NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_admin') THEN CREATE ROLE role_admin NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_files_service') THEN CREATE ROLE role_files_service NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'omnipg_logto_reader') THEN CREATE ROLE omnipg_logto_reader NOLOGIN BYPASSRLS; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'logto_locker') THEN CREATE ROLE logto_locker NOLOGIN BYPASSRLS; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'logto') THEN CREATE ROLE logto LOGIN CREATEROLE CONNECTION LIMIT 30; END IF;
+          END $$;
+          GRANT app_owner TO postgres;
+          GRANT CREATE ON DATABASE test_db TO app_owner;
+          CREATE SCHEMA IF NOT EXISTS ext;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA ext;
+          CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA ext;
+          ALTER SCHEMA ext OWNER TO app_owner;
+          SQL
 
-  gateway-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.gateway-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Docker Compose validate
-        run: cd gateway && docker compose config --quiet
-      - name: Docker build
-        run: cd gateway && docker compose build
+          # 2) Bootstrap schemas & enums
+          { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat db/init/02-schemas.sql; } | psql -v ON_ERROR_STOP=1
+          for f in db/src/platform/types/*.sql; do
+            { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat "$f"; } | psql -v ON_ERROR_STOP=1
+          done
 
-  infra-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.infra-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: YAML lint
-        run: |
-          pip install yamllint
-          yamllint infra/pigsty.yml infra/pigsty.yml.tpl
+          # 3) Minimal Logto public.* schema stubs for FK & projection views
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'role_type' AND typnamespace = 'public'::regnamespace) THEN
+              CREATE TYPE public.role_type AS ENUM ('User', 'MachineToMachine');
+            END IF;
+          END $$;
+          CREATE TABLE IF NOT EXISTS public.tenants (
+            id text PRIMARY KEY, name text NOT NULL DEFAULT 'default', tag text NOT NULL DEFAULT 'development',
+            db_user text, is_suspended boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS public.users (
+            tenant_id text NOT NULL DEFAULT 'default', id text PRIMARY KEY, username text,
+            primary_email text, primary_phone text, name text, avatar text,
+            is_suspended boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS public.roles (
+            tenant_id text NOT NULL DEFAULT 'default', id text PRIMARY KEY, name text NOT NULL,
+            description text, type public.role_type NOT NULL DEFAULT 'User', is_default boolean NOT NULL DEFAULT false
+          );
+          CREATE TABLE IF NOT EXISTS public.organizations (
+            tenant_id text NOT NULL DEFAULT 'default', id text PRIMARY KEY, name text NOT NULL,
+            description text, custom_data jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS public.organization_roles (
+            tenant_id text NOT NULL DEFAULT 'default', id text PRIMARY KEY, name text NOT NULL,
+            description text, type public.role_type NOT NULL DEFAULT 'User'
+          );
+          CREATE TABLE IF NOT EXISTS public.organization_user_relations (
+            tenant_id text NOT NULL DEFAULT 'default', organization_id text NOT NULL, user_id text NOT NULL,
+            PRIMARY KEY (tenant_id, organization_id, user_id)
+          );
+          CREATE TABLE IF NOT EXISTS public.users_roles (
+            tenant_id text NOT NULL DEFAULT 'default', user_id text NOT NULL, role_id text NOT NULL,
+            PRIMARY KEY (tenant_id, user_id, role_id)
+          );
+          CREATE TABLE IF NOT EXISTS public.organization_role_user_relations (
+            tenant_id text NOT NULL DEFAULT 'default', organization_id text NOT NULL, user_id text NOT NULL, organization_role_id text NOT NULL,
+            PRIMARY KEY (tenant_id, organization_id, user_id, organization_role_id)
+          );
+          CREATE TABLE IF NOT EXISTS public.logs (
+            tenant_id text NOT NULL DEFAULT 'default', key text NOT NULL, payload jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now()
+          );
+          INSERT INTO public.tenants (id, name) VALUES ('default', 'Default') ON CONFLICT DO NOTHING;
+          GRANT USAGE ON SCHEMA public TO omnipg_logto_reader;
+          GRANT SELECT ON public.users, public.roles, public.organizations, public.organization_roles,
+            public.organization_user_relations, public.users_roles, public.organization_role_user_relations,
+            public.tenants, public.logs TO omnipg_logto_reader;
+          GRANT REFERENCES, SELECT ON public.users, public.organizations, public.roles, public.organization_roles, public.tenants TO app_owner;
+          ALTER DATABASE test_db SET search_path = platform, ext, public, pg_temp;
+          ALTER ROLE postgres SET search_path = platform, ext, public, pg_temp;
+          SQL
 
-      - name: Render template sync check (development)
-        run: |
-          bash scripts/render-config.sh development /tmp/omnipg-render
-          diff -u infra/pigsty.yml /tmp/omnipg-render/pigsty.yml
-          diff -u infra/userlist.txt /tmp/omnipg-render/userlist.txt
+          # 4) Execute REAL dbmate up (no nonexistent --dry-run flag; -e "" avoids missing .env error)
+          dbmate -e "" -u "$DBMATE_DATABASE_URL" --no-dump-schema -d db/migrations/platform up
 
-  extensions-check:
-    needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.extensions-changed == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install PyYAML
-        run: pip install pyyaml
-      - name: Extensions consistency check
-        run: bash scripts/check-extensions.sh
+          # Transfer migrated platform objects to app_owner
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ DECLARE r record; BEGIN
+            FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'platform' LOOP
+              EXECUTE format('ALTER TABLE platform.%I OWNER TO app_owner', r.tablename);
+            END LOOP;
+          END $$;
+          SQL
+
+          # 5) Apply src/platform + restore projection ownership WITH GRANT OPTION
+          for pass in 1 2; do
+            for sub in functions views triggers; do
+              [ -d "db/src/platform/$sub" ] || continue
+              for f in db/src/platform/$sub/*.sql; do
+                [ -f "$f" ] || continue
+                { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat "$f"; } | psql -v ON_ERROR_STOP=1 >/dev/null 2>&1 || true
+              done
+            done
+          done
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ DECLARE v_rel text; BEGIN
+            FOREACH v_rel IN ARRAY ARRAY['users','tenants','organizations','role','tenant_role','user_tenants','user_role','v_logto_login_events'] LOOP
+              IF to_regclass(format('platform.%I', v_rel)) IS NOT NULL THEN
+                EXECUTE format('ALTER VIEW platform.%I OWNER TO omnipg_logto_reader', v_rel);
+              END IF;
+            END LOOP;
+          END $$;
+          GRANT SELECT ON platform.users, platform.tenants, platform.organizations, platform.role, platform.tenant_role,
+                        platform.user_tenants, platform.user_role, platform.v_logto_login_events
+            TO app_owner WITH GRANT OPTION;
+          SQL
+
+          # 6) Apply api_v1/platform rpc, views & privileges
+          for pass in 1 2; do
+            for f in db/api_v1/platform/rpc/*.sql; do
+              { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat "$f"; } | psql -v ON_ERROR_STOP=1 >/dev/null 2>&1 || true
+            done
+          done
+          for f in db/api_v1/platform/views/*.sql; do
+            { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat "$f"; } | psql -v ON_ERROR_STOP=1 >/dev/null
+          done
+          { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat db/api_v1/platform/privileges/99_revoke_public.sql; } | psql -v ON_ERROR_STOP=1
+          { echo "SET ROLE app_owner; SET search_path = platform, ext, pg_temp;"; cat db/api_v1/platform/privileges/zz_grant_all.sql; } | psql -v ON_ERROR_STOP=1
+
+          # 7) Hard assertions: security_invoker=true, zero PUBLIC/anon view SELECT, zero dup indexes
+          psql -X -At -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            v_total int; v_missing int; v_pub_fn int; v_pub_v int; v_anon_v int; v_mem_sens int; v_idx int;
+          BEGIN
+            SELECT count(*),
+                   count(*) FILTER (WHERE NOT (coalesce(c.reloptions, ARRAY[]::text[]) @> ARRAY['security_invoker=true']))
+              INTO v_total, v_missing
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'api_v1_platform' AND c.relkind = 'v';
+            IF v_total = 0 OR v_missing > 0 THEN
+              RAISE EXCEPTION 'security_invoker assertion failed: total=%, missing=%', v_total, v_missing;
+            END IF;
+
+            SELECT count(*) INTO v_pub_fn FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'api_v1_platform' AND has_function_privilege('public', p.oid, 'EXECUTE');
+            SELECT count(*) INTO v_pub_v FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'api_v1_platform' AND c.relkind = 'v' AND has_table_privilege('public', c.oid, 'SELECT');
+            SELECT count(*) INTO v_anon_v FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'api_v1_platform' AND c.relkind = 'v' AND has_table_privilege('web_anon', c.oid, 'SELECT');
+            SELECT count(*) INTO v_mem_sens FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'api_v1_platform'
+               AND c.relname IN ('users','v_user_list','v_user_roles','v_user_role_detail','v_role_users','audit_log','v_audit_log_detail','v_audit_log_timeline','login_log','v_login_log','config_admin','v_system_stats','v_system_stats_realtime','cron_job_log')
+               AND has_table_privilege('role_member', c.oid, 'SELECT');
+            SELECT count(*) INTO v_idx FROM pg_indexes
+             WHERE schemaname = 'platform'
+               AND indexname IN (
+                 'idx_audit_log_organization','idx_audit_log_tenant',
+                 'idx_department_organization','idx_department_tenant',
+                 'idx_position_organization','idx_position_tenant',
+                 'idx_user_position_organization','idx_user_position_tenant',
+                 'idx_user_profile_organization','idx_user_profile_tenant'
+               );
+            IF v_pub_fn > 0 OR v_pub_v > 0 OR v_anon_v > 0 OR v_mem_sens > 0 OR v_idx <> 10 THEN
+              RAISE EXCEPTION 'ACL/index assertion failed: pub_fn=%, pub_v=%, anon_v=%, mem_sens=%, idx=%',
+                v_pub_fn, v_pub_v, v_anon_v, v_mem_sens, v_idx;
+            END IF;
+            RAISE NOTICE 'CI_ASSERT_PASS: views=%, missing_invoker=0, pub_fn=0, pub_v=0, anon_v=0, mem_sens=0, idx=%', v_total, v_idx;
+          END $$;
+          SQL

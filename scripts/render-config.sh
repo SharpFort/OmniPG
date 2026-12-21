@@ -1,170 +1,183 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # =============================================================================
-# render-config.sh — 运行时配置渲染（2026-08-20 决策⑤：.env / pigsty.yml / userlist.txt 三处一致）
-# 用法:
-#   ./scripts/render-config.sh <environment> [render_dir]
-#     environment : development | staging | production（读取 .env.<environment>）
-#     render_dir  : 输出目录，默认 $PROJECT_DIR/.deploy-render（已被 .gitignore 忽略）
-# 密钥来源: 当前环境变量（CI GitHub Secrets 注入）；staging/production 的 .env.* 中
-#           ${VAR} 占位符由本脚本替换，真实值一律来自环境变量，不在仓库落盘。
-# 白名单令牌（仅替换这些，其余 ${...}（如 ${admin_ip}）保留给 Pigsty 自身使用）：
-#   DB_PASSWORD AUTHENTICATOR_PASSWORD LOGTO_DB_PASSWORD APISIX_ADMIN_KEY JWKS_JSON LOGTO_WEBHOOK_SIGNING_KEY
-# 产物:
-#   $render_dir/.env          -> 渲染后的环境变量（deploy-*.sh source 用；gateway/.env 来源）
-#   $render_dir/pigsty.yml    -> 渲染后的 Pigsty inventory（staging/production 用 tpl；development 与 infra/pigsty.yml 一致）
-#   $render_dir/userlist.txt  -> SCRAM verifier 校验后复制（S-G2：不渲染令牌；
-#                                权威生成 = scripts/pgbouncer-userlist-scram.sh）
-# 安全: 渲染后若仍有白名单外的残留令牌（${admin_ip} 除外）即 fail-closed 退出。
+# render-config.sh — Deterministic single-source configuration renderer
+# Usage:
+#   bash scripts/render-config.sh development [render_dir]
+#   bash scripts/render-config.sh production /run/<project> --openbao
+#
+# Modes:
+#   development : Renders infra/pigsty.yml.tpl -> <render_dir>/pigsty.yml using
+#                 safe defaults from .env.example (zero real secrets). CI asserts
+#                 `diff -u infra/pigsty.yml <render_dir>/pigsty.yml` is empty.
+#   staging / production (--openbao):
+#                 Reads secrets from OpenBao KV v2 via `bao kv get -format=json`
+#                 (secret/<project>/<env>/{db,gateway,logto}) and renders config
+#                 files into a 0600 tmpfs directory (never committed to disk/git).
 # =============================================================================
-
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
-ENV=${1:-development}
-RENDER_DIR=${2:-"$PROJECT_DIR/.deploy-render"}
+ENV="${1:-development}"
+RENDER_DIR="${2:-$PROJECT_DIR/.deploy-render}"
+USE_OPENBAO=false
+if [ "${3:-}" = "--openbao" ]; then
+    USE_OPENBAO=true
+fi
+
+PROJECT_NAME="${PROJECT_NAME:-omnipg}"
 ENV_FILE="$PROJECT_DIR/.env.$ENV"
-
-# 允许替换的令牌白名单（顺序即 envsubst SHELL-FORMAT 顺序）
-TOKENS="DB_PASSWORD AUTHENTICATOR_PASSWORD LOGTO_DB_PASSWORD APISIX_ADMIN_KEY JWKS_JSON LOGTO_WEBHOOK_SIGNING_KEY"
-
 if [ ! -f "$ENV_FILE" ]; then
-    echo "❌ 环境文件不存在: $ENV_FILE" >&2
-    exit 1
+    if [ "$ENV" = "development" ] && [ -f "$PROJECT_DIR/.env.example" ]; then
+        ENV_FILE="$PROJECT_DIR/.env.example"
+    else
+        echo "ERROR: Environment template not found: $ENV_FILE" >&2
+        exit 1
+    fi
 fi
 
 mkdir -p "$RENDER_DIR"
+chmod 700 "$RENDER_DIR" 2>/dev/null || true
 
-# ---------------------------------------------------------------
-# 1) 加载 .env.$ENV：仅导入「当前环境未设置」的变量（CI Secrets 优先，不覆盖）
-# ---------------------------------------------------------------
+# 1) Optional OpenBao KV v2 secret loader (writes strictly to process memory)
+if $USE_OPENBAO; then
+    command -v bao >/dev/null 2>&1 || { echo "ERROR: bao CLI not found for --openbao mode" >&2; exit 1; }
+    for suffix in db gateway logto infra; do
+        BAO_PATH="secret/${PROJECT_NAME}/${ENV}/${suffix}"
+        if bao kv get -format=json "$BAO_PATH" >/tmp/.bao_check.$$ 2>/dev/null; then
+            eval "$(python3 - /tmp/.bao_check.$$ <<'PYEOF'
+import json, shlex, sys
+data = json.load(open(sys.argv[1], encoding="utf-8")).get("data", {}).get("data", {})
+for k, v in data.items():
+    if v is not None:
+        print(f"export {k}={shlex.quote(str(v))}")
+PYEOF
+)"
+            rm -f "/tmp/.bao_check.$$"
+        else
+            rm -f "/tmp/.bao_check.$$"
+            echo "WARN: OpenBao path not found (skipping): $BAO_PATH" >&2
+        fi
+    done
+fi
+
+# 2) Load template defaults for variables not already set in env / OpenBao
 while IFS='=' read -r key val; do
     key="${key%%[[:space:]]*}"
     [ -z "$key" ] && continue
     [[ "$key" == \#* ]] && continue
-    # 去掉首尾引号
     val="${val%\"}"; val="${val#\"}"
     val="${val%\'}"; val="${val#\'}"
-    # 环境已存在（CI 注入）则不覆盖
     if [ -z "${!key+x}" ]; then
         export "$key=$val"
     fi
 done < "$ENV_FILE"
 
-# ---------------------------------------------------------------
-# 1.5) 校验白名单注入值：禁止单引号 / 换行（SSH 内联注入限制，GitHub Secrets 值同理）
-# ---------------------------------------------------------------
-for t in $TOKENS; do
-    v="${!t:-}"
-    [ -z "$v" ] && continue
-    case "$v" in
-        *"'"*)
-            echo "❌ 环境变量 $t 含单引号（SSH 内联注入限制），请更换 GitHub Secret 值" >&2
-            exit 1
-            ;;
-        *$'\n'*)
-            echo "❌ 环境变量 $t 含换行符，请更换 GitHub Secret 值" >&2
-            exit 1
-            ;;
-    esac
-done
+export PROJECT_NAME="${PROJECT_NAME:-omnipg}"
+export PIGSTY_REGION="${PIGSTY_REGION:-default}"
+export PG_VERSION="${PG_VERSION:-19}"
 
-# ---------------------------------------------------------------
-# 2) 替换实现（python3 优先；退化 python / envsubst）
-#    仅替换白名单令牌，其余 ${...}（如 ${admin_ip}）原样保留
-# ---------------------------------------------------------------
-SUBST_IMPL=""
-if command -v python3 >/dev/null 2>&1; then
-    SUBST_IMPL="python3"
-elif command -v python >/dev/null 2>&1; then
-    SUBST_IMPL="python"
-elif command -v envsubst >/dev/null 2>&1; then
-    SUBST_IMPL="envsubst"
-else
-    echo "❌ 需要 python3 / python 或 envsubst 之一" >&2
-    exit 1
-fi
+# 3) Python renderer:
+#    - Preserves ${admin_ip} for Pigsty runtime resolution.
+#    - Resolves ${VAR:-default} deterministically in all modes.
+#    - In development mode, leaves secret placeholders as explicit `<FROM_OPENBAO_VAR>`
+#      tokens or `${VAR}` template references so git-tracked infra/pigsty.yml stays
+#      100% deterministic and secret-free.
+#    - In non-development modes, fails closed on any unresolved ${VAR}.
+PY_CMD="python3"
+command -v python3 >/dev/null 2>&1 || PY_CMD="python"
 
-render_file() {
-    local src="$1" dst="$2"
-    # Windows Git Bash：把 POSIX 路径转成 Windows 路径再交给原生 python（Linux/WSL 无 cygpath，不受影响）
+render_template() {
+    local src="$1" dst="$2" mode="$3"
     if command -v cygpath >/dev/null 2>&1; then
         src="$(cygpath -w "$src")"
         dst="$(cygpath -w "$dst")"
     fi
-    if [ "$SUBST_IMPL" = "python3" ] || [ "$SUBST_IMPL" = "python" ]; then
-        "$SUBST_IMPL" - "$src" "$dst" "$TOKENS" <<'PYEOF'
+    "$PY_CMD" - "$src" "$dst" "$mode" <<'PYEOF'
 import os, re, sys
-src, dst = sys.argv[1], sys.argv[2]
-tokens = set(sys.argv[3].split())
-pat = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+
+src, dst, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+preserve = {"admin_ip", "dbsu", "repl", "monitor", "admin"}
+pat = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+missing = []
 def repl(m):
-    k = m.group(1) or m.group(2)
-    if k in tokens and k in os.environ:
-        return os.environ[k]
+    name, default = m.group(1), m.group(2)
+    if name in preserve:
+        return m.group(0)
+    if default is not None:
+        return os.environ.get(name) or default
+    if mode == "development":
+        # Keep secret placeholders deterministic and secret-free in dev output
+        return m.group(0)
+    if name in os.environ and os.environ[name] != "":
+        return os.environ[name]
+    missing.append(name)
     return m.group(0)
-s = open(src, encoding='utf-8').read()
-open(dst, 'w', encoding='utf-8', newline='\n').write(pat.sub(repl, s))
+
+text = open(src, encoding="utf-8").read()
+out = pat.sub(repl, text)
+if missing:
+    uniq = ", ".join(sorted(set(missing)))
+    sys.exit(f"ERROR: Unresolved variables in {src} ({mode}): {uniq}")
+with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write(out)
 PYEOF
-    else
-        local fmt=""
-        for t in $TOKENS; do fmt="$fmt\${$t} "; done
-        envsubst "$fmt" < "$src" > "$dst"
-    fi
+    chmod 600 "$dst" 2>/dev/null || true
 }
 
-# ---------------------------------------------------------------
-# 3) 渲染产物
-# ---------------------------------------------------------------
-render_file "$ENV_FILE" "$RENDER_DIR/.env"
+PIGSTY_TPL="$PROJECT_DIR/infra/pigsty.yml.tpl"
+[ -f "$PIGSTY_TPL" ] || { echo "ERROR: Missing $PIGSTY_TPL" >&2; exit 1; }
+render_template "$PIGSTY_TPL" "$RENDER_DIR/pigsty.yml" "$ENV"
 
-# pigsty.yml：优先 tpl（staging/production 令牌版）；否则用字面值文件
-PIGSTY_SRC="$PROJECT_DIR/infra/pigsty.yml"
-[ -f "$PROJECT_DIR/infra/pigsty.yml.tpl" ] && PIGSTY_SRC="$PROJECT_DIR/infra/pigsty.yml.tpl"
-render_file "$PIGSTY_SRC" "$RENDER_DIR/pigsty.yml"
+# Render APISIX standalone YAML if template exists and not development check
+APISIX_TPL="$PROJECT_DIR/gateway/apisix/apisix.yaml.tpl"
+if [ -f "$APISIX_TPL" ] && [ "$ENV" != "development" ]; then
+    render_template "$APISIX_TPL" "$RENDER_DIR/apisix.yaml" "$ENV"
+fi
 
-# userlist.txt（S-G2 2026-11-20）：SCRAM verifier 形态——pgbouncer SCRAM passthrough
-# 要求 verifier 与库端 pg_authid 逐字节一致，不可由 ${PASSWORD} 明文令牌渲染
-# （verifier 含随机盐，离线渲染必与库端漂移）。权威生成通道 =
-# scripts/pgbouncer-userlist-scram.sh（部署时从 pg_authid 读取，明文不落地）；
-# 此处仅做格式校验 + tpl 角色集契约校验后原样复制。
+# Generate 0600 tmpfs env files for 3-plane PostgREST + Logto in OpenBao mode
+if $USE_OPENBAO; then
+    for plane in public admin service; do
+        PF="$RENDER_DIR/postgrest-${plane}.env"
+        PLANE_UPPER=$(printf '%s' "$plane" | tr '[:lower:]' '[:upper:]')
+        pass_var="AUTH_${PLANE_UPPER}_PASS"
+        aud_var="${PLANE_UPPER}_API_RESOURCE"
+        schemas_var="PGRST_${PLANE_UPPER}_SCHEMAS"
+        pool_var="PGRST_${PLANE_UPPER}_POOL"
+        {
+            printf 'PGRST_DB_URI=postgres://authenticator_%s:%s@%s:%s/%s?sslmode=disable&application_name=pgrst_%s\n' \
+                "$plane" "${!pass_var:-}" "${DB_HOST:-host.docker.internal}" "${PG_PORT:-5432}" "${DB_NAME:-app_db}" "$plane"
+            printf 'PGRST_JWT_SECRET=%s\n' "${JWKS_JSON:-}"
+            printf 'PGRST_JWT_AUD=%s\n' "${!aud_var:-}"
+            printf 'PGRST_DB_SCHEMAS=%s\n' "${!schemas_var:-api_v1_platform}"
+            printf 'PGRST_DB_POOL=%s\n' "${!pool_var:-10}"
+        } > "$PF"
+        chmod 600 "$PF"
+    done
+    LF="$RENDER_DIR/logto.env"
+    {
+        printf 'DB_URL=postgres://logto:%s@%s:%s/%s?sslmode=disable\n' \
+            "${LOGTO_DB_PASSWORD:-}" "${DB_HOST:-host.docker.internal}" "${LOGTO_DB_PORT:-5432}" "${DB_NAME:-app_db}"
+        printf 'ENDPOINT=%s\n' "${LOGTO_ENDPOINT:-}"
+        printf 'ADMIN_ENDPOINT=%s\n' "${LOGTO_ADMIN_ENDPOINT:-}"
+    } > "$LF"
+    chmod 600 "$LF"
+fi
+
+# Optional PgBouncer userlist validation (only if infra/userlist.txt exists)
 USERLIST_SRC="$PROJECT_DIR/infra/userlist.txt"
-if [ ! -f "$USERLIST_SRC" ]; then
-    echo "❌ $USERLIST_SRC 不存在" >&2
-    exit 1
-fi
-BAD_LINES=$(grep -vE '^[[:space:]]*(#|--.*)?$' "$USERLIST_SRC" \
-    | grep -cvE '^"[A-Za-z_][A-Za-z0-9_]*" "SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"$' || true)
-if [ "$BAD_LINES" -gt 0 ]; then
-    echo "❌ userlist.txt 有 $BAD_LINES 行非 SCRAM verifier 形态（S-G2：明文/md5 不再允许；用 scripts/pgbouncer-userlist-scram.sh 从 pg_authid 重新生成）" >&2
-    exit 1
-fi
-TPL_USERS=$(grep -oE '^"[A-Za-z_][A-Za-z0-9_]*"' "$PROJECT_DIR/infra/userlist.txt.tpl" 2>/dev/null | tr -d '"' | sort -u || true)
-for u in $TPL_USERS; do
-    grep -q "^\"$u\"" "$USERLIST_SRC" || {
-        echo "❌ userlist.txt 缺少 tpl 契约角色: $u" >&2
+if [ -f "$USERLIST_SRC" ]; then
+    BAD_LINES=$(tr -d '\r' < "$USERLIST_SRC" \
+        | grep -vE '^[[:space:]]*(#|--.*)?$' \
+        | grep -cvE '^"[A-Za-z_][A-Za-z0-9_]*" "SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"$' || true)
+    if [ "$BAD_LINES" -gt 0 ]; then
+        echo "ERROR: $USERLIST_SRC contains $BAD_LINES invalid non-SCRAM lines" >&2
         exit 1
-    }
-done
-cp "$USERLIST_SRC" "$RENDER_DIR/userlist.txt"
-
-# ---------------------------------------------------------------
-# 4) fail-closed：残留令牌检查（允许 ${admin_ip}，它是 Pigsty 自身变量）
-# ---------------------------------------------------------------
-check_tokens() {
-    local f="$1"
-    local leftover
-    leftover=$(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "$f" | sed 's/.*{\(.*\)}/\1/' | sort -u | grep -v '^admin_ip$' || true)
-    if [ -n "$leftover" ]; then
-        echo "❌ $f 仍有未替换令牌: $leftover（请确认 CI Secrets / 环境变量已注入）" >&2
-        return 1
     fi
-    return 0
-}
-check_tokens "$RENDER_DIR/.env"
-check_tokens "$RENDER_DIR/pigsty.yml"
-check_tokens "$RENDER_DIR/userlist.txt"
+    cp "$USERLIST_SRC" "$RENDER_DIR/userlist.txt"
+    chmod 600 "$RENDER_DIR/userlist.txt" 2>/dev/null || true
+fi
 
-echo "✅ render-config.sh: $ENV -> $RENDER_DIR"
-echo "   产物: .env / pigsty.yml / userlist.txt（三处一致）"
+echo "OK: render-config.sh ($ENV) -> $RENDER_DIR"

@@ -1,7 +1,7 @@
 DROP VIEW IF EXISTS api_v1_platform.v_user_roles CASCADE;
 -- db/api_v1/platform/views/v_user_roles.sql
 -- D27: 用户→角色分配视图，输出 tenant_id/organization_id 双列。
--- 2026-11-22 上游安全修复（citywalk 扫描 D 组 P0-1）：
+-- 2026-11-22 上游安全修复（P0-1）：
 --   原视图仅租户过滤无归属过滤（034 注释宣称"RLS=超管OR本人"但未落地）。
 --   补齐：① security_invoker=true（基表授权见 zz_grant_all §2，仅 super_admin）
 --         ② 归属断言 is_super_admin() OR u.id = current_user_id()（fail-closed：
