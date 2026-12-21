@@ -195,7 +195,7 @@ jobs:
           SQL
 
           # 4) Execute REAL dbmate up (no nonexistent --dry-run flag; -e "" avoids missing .env error)
-          dbmate -e "" --no-dump-schema -d db/migrations/platform up
+          dbmate -e "" -u "$DBMATE_DATABASE_URL" --no-dump-schema -d db/migrations/platform up
 
           # Transfer migrated platform objects to app_owner
           psql -v ON_ERROR_STOP=1 <<'SQL'
