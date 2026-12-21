@@ -26,11 +26,23 @@ jobs:
             exit 1
           fi
           echo "OK: Only *.example env templates are tracked."
-      - name: Gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+      - name: Gitleaks secret scan (open-source CLI, zero license required)
+        run: |
+          set -euo pipefail
+          GL_VER="8.24.3"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/gitleaks_${GL_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
+          tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          rm -f /tmp/gitleaks.tgz
+          # Per D11 (no history rewrite on public repo), scan all commits in this branch/push.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="origin/${{ github.base_ref }}..HEAD"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1 && [ "$(git rev-list --count origin/main..HEAD)" -gt 0 ]; then
+            RANGE="origin/main..HEAD"
+          else
+            RANGE="HEAD~1..HEAD"
+          fi
+          echo "Scanning commit range: $RANGE"
+          gitleaks git --no-banner --redact --log-opts="$RANGE" --exit-code 1 .
 
   infra-check:
     name: Pigsty Single-Source & Extensions Guard
@@ -58,13 +70,11 @@ jobs:
         run: docker compose -f gateway/docker-compose.prod.yml config --quiet
       - name: Build pinned Logto with --strict patch verification
         run: docker build -f gateway/logto/Dockerfile gateway/
-      - name: Trivy config scan (HIGH/CRITICAL blocking)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: 'config'
-          scan-ref: 'gateway/'
-          severity: 'HIGH,CRITICAL'
-          exit-code: '1'
+      - name: Trivy config scan (HIGH/CRITICAL blocking, pinned digest)
+        run: |
+          docker run --rm -v "${PWD}/gateway:/src:ro" \
+            aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config /src --severity HIGH,CRITICAL --exit-code 1
 
   db-migrate-test:
     name: DB Matrix Check (PG${{ matrix.pg_version }})
@@ -118,6 +128,7 @@ jobs:
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'logto') THEN CREATE ROLE logto LOGIN CREATEROLE CONNECTION LIMIT 30; END IF;
           END $$;
           GRANT app_owner TO postgres;
+          GRANT CREATE ON DATABASE test_db TO app_owner;
           CREATE SCHEMA IF NOT EXISTS ext;
           CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA ext;
           CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA ext;
