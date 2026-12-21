@@ -1,0 +1,246 @@
+# =============================================================================
+# OmniPG Production 3-Plane Gateway Stack
+# Architecture:
+#   - PostgREST x3 (public / admin / service) connecting DIRECTLY to PG 5432
+#     with native prepared statements & LISTEN/NOTIFY pgrst.
+#   - APISIX Standalone YAML (data_plane; NO etcd, NO 9180 Admin API, NO Dashboard).
+#   - Logto built from pinned digest with build-time --strict CSP/XFO patch
+#     (runtime command is `npm start` only; NO `db seed --swe`).
+#   - Zero Swagger UI, zero :latest tags, zero exposed DB/PostgREST/Admin ports.
+#   - Secrets are rendered from OpenBao KV v2 to 0600 tmpfs:
+#       /run/${PROJECT_NAME:-omnipg}/{postgrest-{public,admin,service},logto}.env
+#       /run/${PROJECT_NAME:-omnipg}/apisix.yaml
+# =============================================================================
+
+networks:
+  app-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+services:
+  postgrest-public:
+    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    container_name: omnipg-postgrest-public
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks:
+      app-net:
+        ipv4_address: 172.20.0.11
+    env_file:
+      - path: /run/${PROJECT_NAME:-omnipg}/postgrest-public.env
+        required: false
+    environment:
+      PGRST_DB_URI: "postgres://authenticator_public:${AUTH_PUBLIC_PASS:-}@${DB_HOST:-host.docker.internal}:${PG_PORT:-5432}/${DB_NAME:-app_db}?sslmode=${PG_SSLMODE:-disable}&application_name=pgrst_public"
+      PGRST_DB_SCHEMAS: "${PGRST_PUBLIC_SCHEMAS:-api_v1_platform}"
+      PGRST_DB_ANON_ROLE: "web_anon"
+      PGRST_DB_EXTRA_SEARCH_PATH: "ext"
+      PGRST_DB_POOL: "${PGRST_PUBLIC_POOL:-20}"
+      PGRST_DB_PREPARED_STATEMENTS: "true"
+      PGRST_DB_CHANNEL_ENABLED: "true"
+      PGRST_DB_CHANNEL: "pgrst"
+      PGRST_DB_TX_END: "commit"
+      PGRST_JWT_SECRET: "${JWKS_JSON:-}"
+      PGRST_JWT_AUD: "${PUBLIC_API_RESOURCE:-https://api.example.com}"
+      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_AGGREGATES_ENABLED: "false"
+      PGRST_OPENAPI_MODE: "disabled"
+      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_SERVER_HOST: "0.0.0.0"
+      PGRST_SERVER_PORT: "3000"
+      PGRST_SERVER_TIMING_ENABLED: "true"
+      PGRST_SERVER_TRACE_HEADER: "traceparent"
+      PGRST_LOG_LEVEL: "warn"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  postgrest-admin:
+    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    container_name: omnipg-postgrest-admin
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks:
+      app-net:
+        ipv4_address: 172.20.0.12
+    env_file:
+      - path: /run/${PROJECT_NAME:-omnipg}/postgrest-admin.env
+        required: false
+    environment:
+      PGRST_DB_URI: "postgres://authenticator_admin:${AUTH_ADMIN_PASS:-}@${DB_HOST:-host.docker.internal}:${PG_PORT:-5432}/${DB_NAME:-app_db}?sslmode=${PG_SSLMODE:-disable}&application_name=pgrst_admin"
+      PGRST_DB_SCHEMAS: "${PGRST_ADMIN_SCHEMAS:-api_v1_platform}"
+      PGRST_DB_ANON_ROLE: ""
+      PGRST_DB_EXTRA_SEARCH_PATH: "ext"
+      PGRST_DB_POOL: "${PGRST_ADMIN_POOL:-10}"
+      PGRST_DB_PREPARED_STATEMENTS: "true"
+      PGRST_DB_CHANNEL_ENABLED: "true"
+      PGRST_DB_CHANNEL: "pgrst"
+      PGRST_DB_TX_END: "commit"
+      PGRST_JWT_SECRET: "${JWKS_JSON:-}"
+      PGRST_JWT_AUD: "${ADMIN_API_RESOURCE:-https://admin-api.example.com}"
+      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_AGGREGATES_ENABLED: "false"
+      PGRST_OPENAPI_MODE: "disabled"
+      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_SERVER_HOST: "0.0.0.0"
+      PGRST_SERVER_PORT: "3000"
+      PGRST_SERVER_TIMING_ENABLED: "true"
+      PGRST_SERVER_TRACE_HEADER: "traceparent"
+      PGRST_LOG_LEVEL: "warn"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  postgrest-service:
+    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    container_name: omnipg-postgrest-service
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks:
+      app-net:
+        ipv4_address: 172.20.0.13
+    env_file:
+      - path: /run/${PROJECT_NAME:-omnipg}/postgrest-service.env
+        required: false
+    environment:
+      PGRST_DB_URI: "postgres://authenticator_service:${AUTH_SERVICE_PASS:-}@${DB_HOST:-host.docker.internal}:${PG_PORT:-5432}/${DB_NAME:-app_db}?sslmode=${PG_SSLMODE:-disable}&application_name=pgrst_service"
+      PGRST_DB_SCHEMAS: "${PGRST_SERVICE_SCHEMAS:-api_v1_platform}"
+      PGRST_DB_ANON_ROLE: ""
+      PGRST_DB_EXTRA_SEARCH_PATH: "ext"
+      PGRST_DB_POOL: "${PGRST_SERVICE_POOL:-10}"
+      PGRST_DB_PREPARED_STATEMENTS: "true"
+      PGRST_DB_CHANNEL_ENABLED: "true"
+      PGRST_DB_CHANNEL: "pgrst"
+      PGRST_DB_TX_END: "commit"
+      PGRST_JWT_SECRET: "${JWKS_JSON:-}"
+      PGRST_JWT_AUD: "${SERVICE_API_RESOURCE:-https://svc-api.example.com}"
+      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_AGGREGATES_ENABLED: "false"
+      PGRST_OPENAPI_MODE: "disabled"
+      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_SERVER_HOST: "0.0.0.0"
+      PGRST_SERVER_PORT: "3000"
+      PGRST_SERVER_TIMING_ENABLED: "true"
+      PGRST_SERVER_TRACE_HEADER: "traceparent"
+      PGRST_LOG_LEVEL: "warn"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  apisix:
+    image: apache/apisix:3.17.0-debian@sha256:0e5377839f4ff5e322a5686ab6ce6797ba768008aca1bfc9b71149c3b326c4df
+    container_name: omnipg-apisix
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      app-net:
+        ipv4_address: 172.20.0.3
+    ports:
+      # Bind loopback only; outer TLS reverse proxy / CDN terminates HTTPS -> 127.0.0.1:9080
+      - "127.0.0.1:${APISIX_HTTP_PORT:-9080}:9080"
+    volumes:
+      - ./apisix/config.prod.yaml:/usr/local/apisix/conf/config.yaml:ro
+      - /run/${PROJECT_NAME:-omnipg}/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+    depends_on:
+      postgrest-public:
+        condition: service_started
+      postgrest-admin:
+        condition: service_started
+      postgrest-service:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:7085/status/ready >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  logto:
+    build:
+      context: .
+      dockerfile: logto/Dockerfile
+      args:
+        LOGTO_EXTRA_FRAME_ANCESTOR: "${LOGTO_EXTRA_FRAME_ANCESTOR:-https://admin.example.com}"
+    image: omnipg/logto:1.47.0-patched
+    container_name: omnipg-logto
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      app-net:
+        ipv4_address: 172.20.0.9
+    command: ["npm", "start"]
+    env_file:
+      - path: /run/${PROJECT_NAME:-omnipg}/logto.env
+        required: false
+    environment:
+      TRUST_PROXY_HEADER: "1"
+      DATABASE_STATEMENT_TIMEOUT: "DISABLE_TIMEOUT"
+      DB_URL: "postgres://logto:${LOGTO_DB_PASSWORD:-}@${DB_HOST:-host.docker.internal}:${LOGTO_DB_PORT:-5432}/${DB_NAME:-app_db}?sslmode=${PG_SSLMODE:-disable}"
+      ENDPOINT: "${LOGTO_ENDPOINT:-https://auth.example.com}"
+      ADMIN_ENDPOINT: "${LOGTO_ADMIN_ENDPOINT:-https://auth-admin.example.com}"
+    ports:
+      # Core OIDC & Admin Console stay loopback-only; expose core via outer TLS proxy only
+      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:3002:3002"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 1024m
+          cpus: "1.5"

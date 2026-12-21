@@ -39,7 +39,7 @@ services:
       app-net:
         ipv4_address: 172.20.0.8
     environment:
-      # 2026-11-22 安全收口（citywalk 扫描 P2-1）：etcd 为 APISIX 配置唯一真源，
+      # 2026-11-22 安全收口（P2-1）：etcd 为 APISIX 配置唯一真源，
       # 匿名可写 = 路由面裸奔。启用 root 密码鉴权（APISIX 侧连接串同步带凭据，
       # 见 apisix/config.yaml deployment.etcd）；缺失即拒绝起栈（fail-closed）
       ETCD_ROOT_PASSWORD: "${ETCD_ROOT_PASSWORD:?ETCD_ROOT_PASSWORD must be set in gateway/.env (etcd 无鉴权已收口)}"
@@ -52,7 +52,7 @@ services:
   # APISIX API 网关（Traditional 模式: 网关 + Admin API + 内置 Dashboard）
   # ===========================================================================
   apisix:
-    image: apache/apisix:3.17.0-debian
+    image: apache/apisix:3.17.0-debian@sha256:0e5377839f4ff5e322a5686ab6ce6797ba768008aca1bfc9b71149c3b326c4df
     container_name: app-apisix
     restart: unless-stopped
     networks:
@@ -60,7 +60,7 @@ services:
         ipv4_address: 172.20.0.3
     environment:
       APISIX_WORKER_PROCESSES: "1"
-      # 2026-11-22 安全收口（citywalk 扫描 P1-1）：删除公知默认 key 兜底——
+      # 2026-11-22 安全收口（P1-1）：删除公知默认 key 兜底——
       # edd1c9f034335f136f87ad84b625c8f1 是 APISIX 官方示例 key（全网公开），
       # env 缺失即静默回落 = 任何 LAN 内攻击者可改写全部路由。compose 层 :? 语法
       # 缺失直接拒绝起栈（fail-closed），init-apisix-routes.sh 同款双保险
@@ -68,7 +68,7 @@ services:
       # etcd 鉴权（P2-1）：config.yaml deployment.etcd.password 经 ${{...}} 取本变量
       ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:?ETCD_ROOT_PASSWORD must be set in gateway/.env}
     ports:
-      - "9080:9080"               # 数据面 HTTP —— 唯一对外端口
+      - "127.0.0.1:9080:9080"       # 数据面 HTTP（开发态仅绑定本机回环，防 Docker 绕过 UFW）
       # 2026-11-22 安全收口（P1-1）：Admin API 回环绑定——9180 可改写全部路由（含
       # catch_all upstream → 窃取 Bearer JWT），不应对 LAN 暴露；本机管理/浏览器
       # http://localhost:9180/ui 不受影响（对照 7085 写法，属此前遗漏而非设计）
@@ -88,55 +88,36 @@ services:
   #        pkill pgbouncer && sudo -u postgres /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini &
   # ===========================================================================
   postgrest:
-    image: postgrest/postgrest:v14.15
+    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
     container_name: app-postgrest
     restart: unless-stopped
     networks:
       app-net:
         ipv4_address: 172.20.0.2
     environment:
-      PGRST_DB_URI: "postgres://authenticator:${AUTHENTICATOR_PASSWORD:-authenticator_dev_pass}@host.docker.internal:6432/app_db?sslmode=disable"
-      # 多模块暴露（2026-09-05 全量接入）：首个 schema 为默认 profile（Accept-Profile 切换，
-      # URL 路径无 schema 前缀）；与 gateway/swagger/swagger-initializer.js 的 MODULES 保持一致
-      PGRST_DB_SCHEMAS: "api_v1_platform, api_v1_masterdata, api_v1_commons, api_v1_content, api_v1_content_comment, api_v1_content_feedback, api_v1_content_notes, api_v1_content_places, api_v1_content_reaction, api_v1_content_translations, api_v1_creator, api_v1_business, api_v1_payout, api_v1_rewards, api_v1_files, api_v1_identity, api_v1_social, api_v1_chat, api_v1_map, api_v1_search, api_v1_notification, api_v1_moderation, api_v1_fraud, api_v1_seo, api_v1_observation, api_v1_ai, api_v1_osm"
+      PGRST_DB_URI: "postgres://authenticator:${AUTHENTICATOR_PASSWORD:?AUTHENTICATOR_PASSWORD must be set in gateway/.env}@host.docker.internal:5432/app_db?sslmode=disable&application_name=pgrst_dev"
+      # 多模块暴露：首个 schema 为默认 profile（Accept-Profile 切换）
+      PGRST_DB_SCHEMAS: "${PGRST_PUBLIC_SCHEMAS:-api_v1_platform}"
       PGRST_DB_ANON_ROLE: web_anon
-      # extra-search-path 必须含各模块业务 schema（视图/函数跨 schema 解析依赖）+ ext（postgis/pgcrypto）
-      PGRST_DB_EXTRA_SEARCH_PATH: "api_v1_platform, api_v1_masterdata, api_v1_commons, api_v1_content, api_v1_content_comment, api_v1_content_feedback, api_v1_content_notes, api_v1_content_places, api_v1_content_reaction, api_v1_content_translations, api_v1_creator, api_v1_business, api_v1_payout, api_v1_rewards, api_v1_files, api_v1_identity, api_v1_social, api_v1_chat, api_v1_map, api_v1_search, api_v1_notification, api_v1_moderation, api_v1_fraud, seo, observation, ai, platform, commons, content, content_comment, content_feedback, content_notes, content_places, content_reaction, content_translations, creator, business, payout, rewards, files, identity, social, chat, map, search, notification, moderation, fraud, masterdata, osm, api_v1_osm, ext, public"
-      # OpenAPI 文档权限口径（2026-11-22 安全收口，citywalk 扫描 P2-2）：
-      #   ignore-privileges = spec 无认证呈现全部 26 schema 的对象签名（攻击面测绘）；
-      #   开发默认保留（配合 8082 已回环绑定）；生产必须置 follow-privileges——
-      #   spec 仅含匿名角色实际可访问对象
-      PGRST_OPENAPI_MODE: "${PGRST_OPENAPI_MODE:-ignore-privileges}"
-      # Logto JWKS（ES384 公钥 JSON）作为 JWT 验签密钥；容器内同时暴露 JWKS_JSON 供 conf 引用
-      JWKS_JSON: '${JWKS_JSON}'
+      PGRST_DB_EXTRA_SEARCH_PATH: "ext"
+      PGRST_OPENAPI_MODE: "${PGRST_OPENAPI_MODE:-follow-privileges}"
       PGRST_JWT_SECRET: '${JWKS_JSON}'
-      # Logto customizer 注入 pg_role claim（. 开头 = JSPath 语法）
+      PGRST_JWT_AUD: "${PUBLIC_API_RESOURCE:-https://api.example.com}"
       PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
-      PGRST_DB_PRE_REQUEST: ""
-      # 阶段 4 事务池实验（2026-11-20）：pgbouncer 已切 pool_mode=transaction（宿主
-      # /etc/pgbouncer/pgbouncer.ini + max_prepared_statements=200）。配套：
-      #   * db-pool 10→20：客户端连接经 pgbouncer 事务级复用共享后端池，排队大幅收敛
-      #     （基线：并发 50 直连 p50 177ms/QPS 204 → 见 ocr_remaining_tasks.md 五节）
-      #   * db-channel 置空：LISTEN 是会话级特性，事务池下不可靠；schema 缓存改为
-      #     重启生效（dev 可接受；需即时 reload 时切回 session 模式或直连重放）
-      #     ↳ 2026-11-20 当晚回退：pgbouncer 切回 pool_mode=session（宿主 ini）——
-      #       v_categories 等查询经事务池稳定 08P01（PGRST_DB_MAX_PREPARED_STATEMENTS=0
-      #       也不兜底），LISTEN/NOTIFY reload 随 session 模式恢复；事务池实验记录见
-      #       ocr_remaining_tasks.md 五节，后续重试需先解决预编译语句错位。
       PGRST_DB_POOL: "20"
-      PGRST_DB_CHANNEL: ""
-      # Swagger try-it-out 直连 PostgREST（3100）：APISIX 仅有 /rpc/* 与 /api/v1/platform/* 路由，
-      # 无 /v_* 通配路由，指向 9080 时视图端点 try-it-out 会 404；前端业务入口仍走 9080 网关
-      PGRST_OPENAPI_SERVER_PROXY_URI: "http://localhost:3100"   # spec 的 servers 字段 = try-it-out 目标
+      PGRST_DB_PREPARED_STATEMENTS: "true"
+      PGRST_DB_CHANNEL_ENABLED: "true"
+      PGRST_DB_CHANNEL: "pgrst"
+      PGRST_OPENAPI_SERVER_PROXY_URI: "http://localhost:3100"
       PGRST_SERVER_HOST: "0.0.0.0"
       PGRST_SERVER_PORT: "3000"
-      PGRST_CORS_ORIGINS: "*"           # Swagger 浏览器端直连拉取 spec，必须开启
-      PGRST_DB_AGGREGATES_ENABLED: "true"
-      PGRST_MAX_ROWS: "1000"
-      PGRST_PRE_ERROR_EXTENDED: "true"
+      PGRST_SERVER_CORS_ALLOWED_ORIGINS: "http://localhost:8082"
+      PGRST_DB_AGGREGATES_ENABLED: "false"
+      PGRST_DB_MAX_ROWS: "1000"
       PGRST_DB_TX_END: "commit"
+      PGRST_ADMIN_SERVER_PORT: "3001"
     ports:
-      # 2026-11-22 安全收口（citywalk 扫描 P1-2）：回环绑定——直连 3100 绕过 APISIX
+      # 2026-11-22 安全收口（P1-2）：回环绑定——直连 3100 绕过 APISIX
       # jwt-auth 以 web_anon 执行（files 等模块部分视图/RPC 对 web_anon 显式授权）。
       # 本机 Swagger try-it-out（spec servers 指向 localhost:3100）不受影响；
       # 生产 profile 可直接移除本映射
@@ -161,7 +142,7 @@ services:
       - ./swagger/swagger-initializer.js:/usr/share/nginx/html/swagger-initializer.js:ro
       - ./swagger/default.conf:/etc/nginx/templates/default.conf.template:ro
     ports:
-      # 2026-11-22 安全收口（citywalk 扫描 P2-2）：Swagger UI 回环绑定（无认证 +
+      # 2026-11-22 安全收口（P2-2）：Swagger UI 回环绑定（无认证 +
       # ignore-privileges 的完整签名清单不对 LAN 暴露）；本机浏览器不受影响
       - "127.0.0.1:8082:8080"
 
@@ -172,7 +153,7 @@ services:
   #   PostgREST 主机端口已平移至 3100
   # ===========================================================================
   logto:
-    image: ghcr.io/logto-io/logto:latest
+    image: ghcr.io/logto-io/logto:1.47.0@sha256:178f43826ac7fca253e1bb730ad6b18a969bec17894fd462ad655f8de4cd8bbf
     container_name: app-logto
     restart: unless-stopped
     networks:
@@ -184,14 +165,14 @@ services:
       # 导致容器 Exited(127) "mount a directory onto a file"；目录挂载无此问题
       - "./logto-patch:/tmp/logto-patch:ro"
     ports:
-      # 2026-11-22 安全收口（citywalk 扫描 P2-1）：Logto Management API 与 Admin
+      # 2026-11-22 安全收口（P2-1）：Logto Management API 与 Admin
       # Console 即 IAM 根，回环绑定；本机 OIDC 流（e2e/init 脚本/前端 dev）不受影响。
       # 需跨机访问时经 SSH 隧道，或恢复 0.0.0.0 前置于 APISIX 加认证反代
       - "127.0.0.1:3001:3001"   # Core API / OIDC / Management API
       - "127.0.0.1:3002:3002"   # Admin Console
     environment:
       TRUST_PROXY_HEADER: "1"
-      DB_URL: "postgres://logto:${LOGTO_DB_PASSWORD:-logto_dev_pass_2026}@host.docker.internal:5432/app_db?sslmode=disable"
+      DB_URL: "postgres://logto:${LOGTO_DB_PASSWORD:?LOGTO_DB_PASSWORD must be set in gateway/.env}@host.docker.internal:5432/app_db?sslmode=disable"
       DATABASE_STATEMENT_TIMEOUT: "DISABLE_TIMEOUT"   # pgBouncer 兼容（v1.36.0+）
       ENDPOINT: "http://localhost:3001"
       ADMIN_ENDPOINT: "http://localhost:3002"
