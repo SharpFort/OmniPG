@@ -1,10 +1,37 @@
 name: CI
 
 on:
+  push:
+    branches: [main, feat/**]
   pull_request:
     branches: [dev, main]
 
+permissions:
+  contents: read
+
 jobs:
+  secret-guard:
+    name: Secret & .env Tracking Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Forbid tracked non-example .env files
+        run: |
+          TRACKED=$(git ls-files '*.env*' | grep -v '\.example$' || true)
+          if [ -n "$TRACKED" ]; then
+            echo "ERROR: Forbidden non-example .env files are tracked in git:" >&2
+            echo "$TRACKED" >&2
+            exit 1
+          fi
+          echo "OK: Only *.example env templates are tracked."
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
