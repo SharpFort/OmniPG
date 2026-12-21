@@ -40,7 +40,8 @@ jobs:
       - name: Install Python deps
         run: pip install pyyaml yamllint
       - name: YAML lint
-        run: yamllint -d '{extends: relaxed, rules: {line-length: disable}}' infra/pigsty.yml infra/pigsty.yml.tpl infra/pigsty.phase2.example.yml
+        run: |
+          yamllint -d '{extends: relaxed, rules: {line-length: disable}}' infra/pigsty.yml infra/pigsty.yml.tpl infra/pigsty.phase2.example.yml
       - name: Render template zero-diff check (development)
         run: |
           bash scripts/render-config.sh development /tmp/omnipg-render
