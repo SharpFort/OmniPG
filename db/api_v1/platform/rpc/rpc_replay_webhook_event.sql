@@ -20,7 +20,9 @@ BEGIN
         RAISE EXCEPTION 'event not found' USING ERRCODE = 'P0002';
     END IF;
 
-    v_res := api_v1_platform.webhook_logto(v_payload);
+    -- Call internal shared processor directly so replay works under fail-closed
+    -- app.webhook_internal_secret enforcement without weakening external webhook_logto.
+    v_res := platform.process_webhook_logto_event(v_payload);
     -- 回放结果校验（2026-11-19 修补）：ok 仅是传输标记——degraded（日志写入失败）与
     -- ignored（非 PostSignIn 事件未处理）任一为真都不算成功回放
     IF COALESCE((v_res->>'ok')::boolean, false)

@@ -245,7 +245,7 @@ return function(conf, ctx)
     return
   end
   local uri = ngx.var.uri or ''
-  if ngx.re.find(uri, '^/public/rpc/(rpc_dev_|admin_|rpc_admin_)', 'joi')
+  if ngx.re.find(uri, '^/public/rpc/(rpc_dev_|admin_|rpc_admin_|rpc_svc_)', 'joi')
      or ngx.re.find(uri, '^/public/(v_admin_|.*_admin$)', 'joi') then
     return ngx.exit(403)
   end
@@ -305,7 +305,7 @@ return function(conf, ctx)
     return
   end
   local uri = ngx.var.uri or ''
-  if ngx.re.find(uri, '^/app/rpc/(rpc_dev_|admin_|rpc_admin_)', 'joi')
+  if ngx.re.find(uri, '^/app/rpc/(rpc_dev_|admin_|rpc_admin_|rpc_svc_)', 'joi')
      or ngx.re.find(uri, '^/app/(v_admin_|.*_admin$)', 'joi') then
     return ngx.exit(403)
   end
