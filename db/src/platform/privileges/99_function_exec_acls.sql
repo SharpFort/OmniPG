@@ -19,6 +19,22 @@ REVOKE EXECUTE ON FUNCTION platform.write_audit_log(text, text, jsonb, jsonb, te
     FROM PUBLIC, authenticated, role_guest, role_editor, role_admin, tenant_admin;
 REVOKE EXECUTE ON FUNCTION platform.sync_login_log_write(jsonb)
     FROM PUBLIC, authenticated, role_guest, role_editor, role_admin, tenant_admin;
+REVOKE EXECUTE ON FUNCTION platform.process_webhook_logto_event(jsonb)
+    FROM PUBLIC, authenticated, role_guest, role_editor, role_admin, tenant_admin;
+
+DO $$
+DECLARE
+    v_role text;
+BEGIN
+    FOREACH v_role IN ARRAY ARRAY['role_member', 'web_anon', 'role_files_service'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
+            EXECUTE format(
+                'REVOKE EXECUTE ON FUNCTION platform.process_webhook_logto_event(jsonb) FROM %I',
+                v_role
+            );
+        END IF;
+    END LOOP;
+END $$;
 
 REVOKE EXECUTE ON FUNCTION platform.import_geolite2_city()
     FROM PUBLIC, authenticated, role_guest, role_editor, role_admin, tenant_admin;

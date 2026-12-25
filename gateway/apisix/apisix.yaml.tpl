@@ -38,7 +38,7 @@ routes:
   #   - Fail-closed 503 if signing secret or internal proof is missing/unrendered.
   #   - After constant-time HMAC-SHA256 passes, forwards to postgrest-public
   #     (172.20.0.11:3000) with Accept-Profile/Content-Profile=api_v1_platform
-  #     and injects X-Webhook-Verified (checked in-DB when GUC is configured).
+  #     and injects X-Webhook-Verified (fail-closed in-DB: app.webhook_internal_secret is required).
   # ---------------------------------------------------------------------------
   - id: logto_webhook
     hosts: ["${PUBLIC_API_HOST}"]
@@ -129,6 +129,16 @@ routes:
         functions:
           - |
             return function(conf, ctx)
+              -- Defense-in-depth: block dev, admin, and service-only prefixes on public plane
+              local uri = (ngx.var.uri or ""):lower():gsub("/+", "/")
+              if uri:match("^/rpc/rpc_dev_")
+                 or uri:match("^/rpc/admin_")
+                 or uri:match("^/rpc/rpc_admin_")
+                 or uri:match("^/rpc/rpc_svc_")
+                 or uri:match("^/v_admin_")
+                 or uri:match("_admin$") then
+                return 403, { error = "forbidden_endpoint" }
+              end
               -- Surgically downgrade ONLY count=exact -> count=estimated inside Prefer,
               -- preserving return=representation, resolution=*, params=*, etc.
               -- Do NOT inject Prefer if the client did not send one.

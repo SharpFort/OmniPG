@@ -302,3 +302,6 @@ jobs:
             RAISE NOTICE 'CI_ASSERT_PASS: views=%, missing_invoker=0, pub_fn=0, pub_v=0, anon_v=0, mem_sens=0, idx=%', v_total, v_idx;
           END $$;
           SQL
+
+          # 8) Targeted v1.1.1 SECURITY DEFINER P1/P2 regression tests (rolled back)
+          psql -v ON_ERROR_STOP=1 -f tests/security/test_v111_definer_p1.sql
