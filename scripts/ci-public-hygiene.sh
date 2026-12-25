@@ -146,6 +146,8 @@ BLOCKED_SHA256 = {
     "9fff854a49cce9818f9d86fa6f5685efb5e2a56350e5ae6b5b73f4988365c021",
     "e508261b918bbc139b039dc8861c6efe71322f75adfa3dbaec8cbf14eaecf940",
     "3d15b9e0183ebf340491ab31bf45bd9caa717033b7af989455a230279cf2093c",
+    "7c25d6aa499e94190b94c09e1d689fcec391d200ad13dd54e96ebfd32de1ec82",
+    "1ecb3ba10a167e3ca33427f45b18844b123b4b0ba86f7f6cf602794eca36e19c",
 }
 
 extra_regex_raw = os.environ.get("FORBIDDEN_TERMS_REGEX", "").strip()
@@ -176,6 +178,11 @@ for rel in files:
         toks = set(re.findall(r"[a-z0-9][a-z0-9._-]*[a-z0-9]|[a-z0-9]+", low))
         toks |= set(re.findall(r"[a-z0-9][a-z0-9_-]*[a-z0-9]|[a-z0-9]+", low))
         toks |= set(re.findall(r"[a-z0-9]+", low))
+        for run in re.findall(r"[\u4e00-\u9fff]+", line):
+            rlen = len(run)
+            for k in (2, 3, 4):
+                for idx in range(0, max(0, rlen - k + 1)):
+                    toks.add(run[idx:idx + k])
         hit_hash = None
         for tok in toks:
             h = hashlib.sha256(tok.encode("utf-8")).hexdigest()
