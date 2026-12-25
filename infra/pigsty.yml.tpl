@@ -289,7 +289,7 @@ all:
       maintenance_work_mem: "512MB"
       random_page_cost: 1.1
       cron.database_name: app_db
-      cron.timezone: "UTC"
+      cron.timezone: "${CRON_TIMEZONE:-UTC}"
       compute_query_id: "on"
       track_io_timing: "on"
       track_functions: "pl"
