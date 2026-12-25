@@ -9,34 +9,10 @@
 //       4) 🛡️ 管理端·专用 (admin)  —— 仅管理员/编辑专用纯后台接口，保持 host=localhost:3100 basePath=/
 // =============================================================================
 (function () {
+  // OmniPG core API schemas only; downstream applications may extend this list
+  // in their own deployment overlay.
   var MODULES = [
-    'api_v1_platform',
-    'api_v1_masterdata',
-    'api_v1_commons',
-    'api_v1_content',
-    'api_v1_content_comment',
-    'api_v1_content_feedback',
-    'api_v1_content_notes',
-    'api_v1_content_places',
-    'api_v1_content_reaction',
-    'api_v1_content_translations',
-    'api_v1_creator',
-    'api_v1_business',
-    'api_v1_payout',
-    'api_v1_rewards',
-    'api_v1_files',
-    'api_v1_identity',
-    'api_v1_social',
-    'api_v1_chat',
-    'api_v1_map',
-    'api_v1_search',
-    'api_v1_notification',
-    'api_v1_moderation',
-    'api_v1_fraud',
-    'api_v1_seo',
-    'api_v1_observation',
-    'api_v1_ai',
-    'api_v1_osm'
+    'api_v1_platform'
   ];
 
   var STORAGE_KEY = 'cw_swagger_surface';

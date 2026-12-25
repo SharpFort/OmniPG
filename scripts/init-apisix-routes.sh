@@ -6,7 +6,7 @@
 #       新增 POST /rpc/ensure_user（JIT 建档，authenticated 调）
 set -euo pipefail
 
-# 2026-11-22 安全收口（citywalk 扫描 P1-1）：公知默认 key 兜底删除——
+# 2026-11-22 安全收口（downstream security audit P1-1）：公知默认 key 兜底删除——
 # edd1c9f034335f136f87ad84b625c8f1 为 APISIX 官方示例 key（全网公开），
 # 缺 env 静默回落 = 路由面裸奔。缺失即拒绝执行（fail-closed，对齐 N15 webhook
 # key 同款姿势）；与 compose ${APISIX_ADMIN_KEY:?} 构成双保险
@@ -117,7 +117,7 @@ echo "  plugin_metadata written（兼容留档）"
 # [3] Global CORS + 基础限流
 # ---------------------------------------------------------------------------
 echo "[3] Global CORS + rate limit..."
-# 限流（2026-11-22 安全收口，citywalk 扫描 P1-3）：
+# 限流（2026-11-22 安全收口，downstream security audit P1-3）：
 #   此前 global_rules 仅 cors，7 条路由零限流——认证后的爆破/枚举（证件号探测、
 #   通知轰炸）在网关层无闸门。分层设计：
 #   * 全局兜底：limit-req 100 r/s/IP + burst 200（漏桶平滑；单 IP 超限 503）

@@ -218,7 +218,7 @@ const getCustomJwtClaims = async ({ token, context }) => {
 {
   "iss": "https://logto.example.com/oidc",
   "sub": "logto_user_uuid_123456",
-  "aud": "https://api.citywalk.example.com",
+  "aud": "https://api.example.com",
   "exp": 1712345678,
   "organization_id": "org_tenant_abc_789",
   "scope": "",
