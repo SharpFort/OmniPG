@@ -20,9 +20,9 @@ POSTGRES 中存储的密钥:
 ├──────────────┬──────────────────────────────────┤
 │ key_name     │ key_value                        │
 ├──────────────┼──────────────────────────────────┤
-│ jwt_private_ │ -----BEGIN RSA PRIVATE KEY-----  │
-│ key_pem      │ MIIEowIBAAKCAQEA3Tz2...          │
-│              │ -----END RSA PRIVATE KEY-----    │
+│ jwt_private_ │ <PEM_PRIVATE_KEY_HEADER>         │
+│ key_pem      │ <REDACTED_BASE64_KEY_MATERIAL>   │
+│              │ <PEM_PRIVATE_KEY_FOOTER>         │
 └──────────────┴──────────────────────────────────┘
 ```
 

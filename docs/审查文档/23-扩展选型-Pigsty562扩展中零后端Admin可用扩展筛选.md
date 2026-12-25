@@ -1,10 +1,10 @@
 # 23-扩展选型：Pigsty 562 个扩展中可用于零后端 Admin 项目的筛选与分级
 
-> **目标**：从 Pigsty 收录的 562 个 PG 扩展中，筛选出可服务于 **OmniPG 零后端 Admin 项目**（最终用于 CityWalk 城市漫步项目）的扩展，按应用场景分组、按 P0/P1/P2 分级，附安装方式与落地路线图。
+> **目标**：从 Pigsty 收录的 562 个 PG 扩展中，筛选出可服务于 **OmniPG 零后端 Admin 项目**（面向下游应用项目）的扩展，按应用场景分组、按 P0/P1/P2 分级，附安装方式与落地路线图。
 >
 > **数据来源**：pigsty.cc/ext/list（2026-08-05 抓取，564 条记录）、各扩展详情页（228 个候选逐一抓取描述/版本/许可证/属性）、Omnigres 官方文档、本项目 `infra/pigsty.yml` 与 `db/init/01-extensions.sql`。
 >
-> **筛选标准**：①场景匹配度（Admin 后台/CityWalk 业务）；②许可证商用友好度；③成熟度与维护状态；④与现有栈（PostgREST + APISIX + Logto + pg_cron/pg_net/pgaudit 等）互补而非冲突；⑤安装代价（shared_preload 需重启）。
+> **筛选标准**：①场景匹配度（Admin 后台/下游应用业务）；②许可证商用友好度；③成熟度与维护状态；④与现有栈（PostgREST + APISIX + Logto + pg_cron/pg_net/pgaudit 等）互补而非冲突；⑤安装代价（shared_preload 需重启）。
 
 ---
 
@@ -27,9 +27,9 @@
 
 ## 二、P0 推荐清单（立即可装，价值明确，风险低）
 
-按 Admin 后台 + CityWalk 业务场景分组。P0 = 直接解决当前痛点、许可证友好、成熟稳定。
+按 Admin 后台 + 通用下游业务场景分组。P0 = 直接解决当前痛点、许可证友好、成熟稳定。
 
-### 2.1 搜索与中文分词（CityWalk UGC 内容搜索核心）
+### 2.1 搜索与中文分词（UGC 内容搜索核心）
 
 | 扩展 | 描述 | 许可证 | 场景 |
 |------|------|--------|------|
@@ -52,14 +52,14 @@ SELECT * FROM ugc_posts WHERE to_tsvector('zh_cn', title) @@ to_tsquery('zh_cn',
 
 | 扩展 | 描述 | 许可证 | 场景 |
 |------|------|--------|------|
-| **pg_uuidv7** | UUIDv7（时间有序） | MPL-2.0 | 新表主键默认值，时间有序 → 索引友好、天然带时间信息；CityWalk 所有新表推荐 |
+| **pg_uuidv7** | UUIDv7（时间有序） | MPL-2.0 | 新表主键默认值，时间有序 → 索引友好、天然带时间信息；推荐用于所有新表 |
 | **pg_hashids** | 加盐短 ID | MIT | 订单号/邀请码/分享码（短、不可枚举） |
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_uuidv7;
 CREATE TABLE ugc_posts (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
-  share_code text DEFAULT pg_hashids.encode(123456, 'citywalk-salt')
+  share_code text DEFAULT pg_hashids.encode(123456, 'example-salt')
 );
 ```
 
@@ -130,7 +130,7 @@ SELECT * FROM pgmq.recv('audit_queue');  -- 审核 worker 消费
 | **temporal_tables** | 时态表（有效期双列） | BSD-2-Clause | 内容版本历史、价格/规则变更留痕 |
 | **table_log** | 表修改日志 + 行级 PITR | PostgreSQL | 关键表（订单/钱包）操作日志 |
 
-### 3.3 地理与 LBS（CityWalk 地图模块增强）
+### 3.3 地理与 LBS（地图模块增强）
 
 | 扩展 | 描述 | 许可证 | 场景 |
 |------|------|--------|------|
@@ -196,7 +196,7 @@ SELECT * FROM pgmq.recv('audit_queue');  -- 审核 worker 消费
 | **pg_tde** | 全库透明加密 | 性能开销大，现有 pgsodium 列加密已覆盖敏感字段 |
 | **anon** | 数据匿名化 | Rust 实现较新；测试环境脱敏可用，非生产刚需 |
 | **pg_search** | ParadeDB BM25 搜索 | **AGPL-3.0** 商用传染风险；且需 shared_preload，暂用 zhparser+pg_trgm 足够 |
-| **topn** | Top-N 聚合 | **AGPL-3.0**；CityWalk 热榜可用 hll+普通聚合替代 |
+| **topn** | Top-N 聚合 | **AGPL-3.0**；热榜可用 hll+普通聚合替代 |
 | **pgroonga** | Groonga 全文检索 | 与 zhparser 方案重叠，仅超大规模中文检索才考虑 |
 | **pg_jieba** | jieba 分词 | 与 zhparser 二选一，zhparser 更成熟 |
 | **pg_bigm** | 二字组检索 | 与 pg_trgm 重叠，日文场景为主 |
@@ -225,9 +225,9 @@ SELECT * FROM pgmq.recv('audit_queue');  -- 审核 worker 消费
 
 ---
 
-## 六、CityWalk 业务落地映射
+## 六、典型下游业务落地映射
 
-| CityWalk 模块 | 推荐扩展 | 典型用法 |
+| 业务模块 | 推荐扩展 | 典型用法 |
 |---------------|----------|----------|
 | **用户/账号** | citext、pg_uuidv7、pgjwt、pg_pwhash | 邮箱登录名唯一性、用户表 uuidv7 主键、PostgREST JWT 校验、密码 Argon2id |
 | **UGC 内容（帖子/攻略/评论）** | zhparser、pg_trgm、pg_uuidv7、temporal_tables | 中文全文搜索、昵称模糊匹配、内容版本历史 |

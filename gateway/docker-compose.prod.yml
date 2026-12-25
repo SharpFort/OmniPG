@@ -10,6 +10,12 @@
 #   - Secrets are rendered from OpenBao KV v2 to 0600 tmpfs:
 #       /run/${PROJECT_NAME:-omnipg}/{postgrest-{public,admin,service},logto}.env
 #       /run/${PROJECT_NAME:-omnipg}/apisix.yaml
+#   - IMPORTANT (per-plane overrides):
+#       * PGRST_{PUBLIC,ADMIN,SERVICE}_SCHEMAS default to `api_v1_platform` only.
+#         Downstream overlays MUST set explicit comma-separated schema lists per
+#         plane in /run/${PROJECT_NAME}/postgrest-<plane>.env.
+#       * PG_SSLMODE defaults to `disable` for single-host loopback/bridge PG.
+#         Cross-host PostgreSQL MUST set PG_SSLMODE=verify-full (with CA cert).
 # =============================================================================
 
 networks:

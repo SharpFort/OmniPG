@@ -12,9 +12,14 @@ global_rules:
           - "127.0.0.1/32"
           - "${OUTER_PROXY_CIDR}"
       prometheus: {}
-      opentelemetry:
-        sampler:
-          name: always_on
+      # Guard (APISIX 3.17.0): `opentelemetry` is not enabled by default in
+      # APISIX's built-in plugin list and causes cold-start failure
+      # (`unknown plugin [opentelemetry]`). Before uncommenting below, add
+      # `opentelemetry` to `plugins:` in gateway/apisix/config.prod.yaml and
+      # point `plugin_attr.opentelemetry.collector.address` at a live collector.
+      # opentelemetry:
+      #   sampler:
+      #     name: always_on
       file-logger:
         path: /dev/stdout
         include_req_body: false

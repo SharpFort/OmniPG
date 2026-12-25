@@ -61,6 +61,26 @@ jobs:
       - name: Extensions policy check
         run: bash scripts/check-extensions.sh
 
+  shell-and-hygiene:
+    name: Shell Syntax, ASCII/LF & Public-Repo Hygiene Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run shell syntax, ASCII/LF, shellcheck & leak guard
+        env:
+          FORBIDDEN_TERMS_REGEX: ${{ vars.PUBLIC_REPO_FORBIDDEN_REGEX || '' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            bash scripts/ci-public-hygiene.sh --mode all --diff-base "origin/${{ github.base_ref }}"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1 && [ "$(git rev-list --count origin/main..HEAD)" -gt 0 ]; then
+            bash scripts/ci-public-hygiene.sh --mode all --diff-base origin/main
+          else
+            bash scripts/ci-public-hygiene.sh --mode all --diff-base HEAD~1
+          fi
+
   gateway-check:
     name: 3-Plane Gateway & Trivy Security Scan
     runs-on: ubuntu-latest

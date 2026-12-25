@@ -218,7 +218,7 @@ const getCustomJwtClaims = async ({ token, context }) => {
 {
   "iss": "https://logto.example.com/oidc",
   "sub": "logto_user_uuid_123456",
-  "aud": "https://api.citywalk.example.com",
+  "aud": "https://api.example.com",
   "exp": 1712345678,
   "organization_id": "org_tenant_abc_789",
   "scope": "",
@@ -624,7 +624,7 @@ Logto（权威：Console / Management API 分配）        PG user_role（镜像
 21. [ ] 性能基准：签发延迟、网关吞吐压测（千万级容量验证，§8）
 22. [ ] 小程序需求若出现：评估 Logto custom connector 自研桥（~60 行）
 23. [ ] 非 PostgREST 入口出现时（如内部定时任务需带身份）评估 pg_session_jwt（E1 备选，仅按需引入，不替代网关）
-24. [ ] ~~登录地点经纬度~~ → ✅ **已实现基础版（021）**：`ip_geolite2_city`（GeoLite2-City CSV 导入：network/经纬度/时区/城市）+ `geo_locate()`（查询顺序 ip2region 优先 → GeoLite2 兜底，含 IPv6）+ `v_login_log` 视图实时输出；数据更新经 `import-geolite2.sh`（MaxMind license key）；剩余：高德/腾讯 IP 定位 API 异步补充（按需评估）
+24. [ ] ~~登录地点经纬度~~ → ✅ **已实现基础版（021）**：`ip_geolite2_city`（GeoLite2-City CSV 导入：network/经纬度/时区/城市）+ `geo_locate()`（查询顺序 ip2region 优先 → GeoLite2 兜底，含 IPv6）+ `v_login_log` 视图实时输出；数据更新经 `import-geolite2.sh`（MaxMind license key）；剩余：第三方 IP 定位 API 异步补充（按需评估）
 
 ---
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# render-config.sh — Deterministic single-source configuration renderer
+# render-config.sh - Deterministic single-source configuration renderer
 # Usage:
 #   bash scripts/render-config.sh development [render_dir]
 #   bash scripts/render-config.sh production /run/<project> --openbao
@@ -11,8 +11,17 @@
 #                 `diff -u infra/pigsty.yml <render_dir>/pigsty.yml` is empty.
 #   staging / production (--openbao):
 #                 Reads secrets from OpenBao KV v2 via `bao kv get -format=json`
-#                 (secret/<project>/<env>/{db,gateway,logto}) and renders config
-#                 files into a 0600 tmpfs directory (never committed to disk/git).
+#                 from <BAO_KV_MOUNT>/<project>/<env>/{db,gateway,logto,infra}
+#                 plus optional space-separated EXTRA_BAO_PATHS (e.g.
+#                 "integrations storage") and renders config files into a 0600
+#                 tmpfs directory (never committed to disk/git).
+#
+# Optional env vars:
+#   PROJECT_NAME     Project namespace (default: omnipg)
+#   BAO_KV_MOUNT     OpenBao KV v2 mount path (default: secret)
+#   EXTRA_BAO_PATHS  Optional extra KV suffixes (default: empty)
+#   PG_SSLMODE       PostgreSQL sslmode for generated URIs (default: disable;
+#                    use verify-full for cross-host PostgreSQL connections)
 # =============================================================================
 set -euo pipefail
 
@@ -27,6 +36,18 @@ if [ "${3:-}" = "--openbao" ]; then
 fi
 
 PROJECT_NAME="${PROJECT_NAME:-omnipg}"
+BAO_KV_MOUNT="${BAO_KV_MOUNT:-secret}"
+EXTRA_BAO_PATHS="${EXTRA_BAO_PATHS:-}"
+PG_SSLMODE="${PG_SSLMODE:-disable}"
+
+validate_ident() {
+    local label="$1" val="$2"
+    if [[ ! "$val" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; then
+        echo "ERROR: Invalid ${label}: '${val}'" >&2
+        exit 1
+    fi
+}
+
 ENV_FILE="$PROJECT_DIR/.env.$ENV"
 if [ ! -f "$ENV_FILE" ]; then
     if [ "$ENV" = "development" ] && [ -f "$PROJECT_DIR/.env.example" ]; then
@@ -40,13 +61,34 @@ fi
 mkdir -p "$RENDER_DIR"
 chmod 700 "$RENDER_DIR" 2>/dev/null || true
 
+PY_CMD="python3"
+command -v python3 >/dev/null 2>&1 || PY_CMD="python"
+
+TMP_BAO_JSON=""
+cleanup_tmp() {
+    if [ -n "$TMP_BAO_JSON" ] && [ -f "$TMP_BAO_JSON" ]; then
+        rm -f "$TMP_BAO_JSON"
+    fi
+}
+trap cleanup_tmp EXIT
+
 # 1) Optional OpenBao KV v2 secret loader (writes strictly to process memory)
 if $USE_OPENBAO; then
     command -v bao >/dev/null 2>&1 || { echo "ERROR: bao CLI not found for --openbao mode" >&2; exit 1; }
-    for suffix in db gateway logto infra; do
-        BAO_PATH="secret/${PROJECT_NAME}/${ENV}/${suffix}"
-        if bao kv get -format=json "$BAO_PATH" >/tmp/.bao_check.$$ 2>/dev/null; then
-            eval "$(python3 - /tmp/.bao_check.$$ <<'PYEOF'
+    validate_ident "PROJECT_NAME" "$PROJECT_NAME"
+    validate_ident "BAO_KV_MOUNT" "$BAO_KV_MOUNT"
+    TMP_BAO_JSON="$(mktemp "${TMPDIR:-/tmp}/bao_check.XXXXXX")"
+    chmod 600 "$TMP_BAO_JSON" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    for suffix in db gateway logto infra $EXTRA_BAO_PATHS; do
+        validate_ident "BAO_PATH_SUFFIX" "$suffix"
+        BAO_PATH="${BAO_KV_MOUNT}/${PROJECT_NAME}/${ENV}/${suffix}"
+        if bao kv get -format=json "$BAO_PATH" >"$TMP_BAO_JSON" 2>/dev/null; then
+            TMP_BAO_JSON_PY="$TMP_BAO_JSON"
+            if command -v cygpath >/dev/null 2>&1; then
+                TMP_BAO_JSON_PY="$(cygpath -w "$TMP_BAO_JSON")"
+            fi
+            eval "$("$PY_CMD" - "$TMP_BAO_JSON_PY" <<'PYEOF'
 import json, shlex, sys
 data = json.load(open(sys.argv[1], encoding="utf-8")).get("data", {}).get("data", {})
 for k, v in data.items():
@@ -54,12 +96,14 @@ for k, v in data.items():
         print(f"export {k}={shlex.quote(str(v))}")
 PYEOF
 )"
-            rm -f "/tmp/.bao_check.$$"
+            : > "$TMP_BAO_JSON"
         else
-            rm -f "/tmp/.bao_check.$$"
+            : > "$TMP_BAO_JSON"
             echo "WARN: OpenBao path not found (skipping): $BAO_PATH" >&2
         fi
     done
+    rm -f "$TMP_BAO_JSON"
+    TMP_BAO_JSON=""
 fi
 
 # 2) Load template defaults for variables not already set in env / OpenBao
@@ -77,17 +121,21 @@ done < "$ENV_FILE"
 export PROJECT_NAME="${PROJECT_NAME:-omnipg}"
 export PIGSTY_REGION="${PIGSTY_REGION:-default}"
 export PG_VERSION="${PG_VERSION:-19}"
+export CRON_TIMEZONE="${CRON_TIMEZONE:-UTC}"
+export PG_SSLMODE="${PG_SSLMODE:-disable}"
+
+url_encode_env() {
+    local var_name="$1"
+    env SECRET_VAL="${!var_name:-}" "$PY_CMD" -c \
+        'import os, urllib.parse; print(urllib.parse.quote(os.environ.get("SECRET_VAL", ""), safe=""))'
+}
 
 # 3) Python renderer:
-#    - Preserves ${admin_ip} for Pigsty runtime resolution.
+#    - Preserves ${admin_ip}, ${dbsu}, ${repl}, ${monitor}, ${admin} for Pigsty runtime resolution.
 #    - Resolves ${VAR:-default} deterministically in all modes.
-#    - In development mode, leaves secret placeholders as explicit `<FROM_OPENBAO_VAR>`
-#      tokens or `${VAR}` template references so git-tracked infra/pigsty.yml stays
-#      100% deterministic and secret-free.
+#    - In development mode, leaves secret placeholders as explicit ${VAR} references
+#      so git-tracked infra/pigsty.yml stays 100% deterministic and secret-free.
 #    - In non-development modes, fails closed on any unresolved ${VAR}.
-PY_CMD="python3"
-command -v python3 >/dev/null 2>&1 || PY_CMD="python"
-
 render_template() {
     local src="$1" dst="$2" mode="$3"
     if command -v cygpath >/dev/null 2>&1; then
@@ -146,9 +194,10 @@ if $USE_OPENBAO; then
         aud_var="${PLANE_UPPER}_API_RESOURCE"
         schemas_var="PGRST_${PLANE_UPPER}_SCHEMAS"
         pool_var="PGRST_${PLANE_UPPER}_POOL"
+        pass_enc="$(url_encode_env "$pass_var")"
         {
-            printf 'PGRST_DB_URI=postgres://authenticator_%s:%s@%s:%s/%s?sslmode=disable&application_name=pgrst_%s\n' \
-                "$plane" "${!pass_var:-}" "${DB_HOST:-host.docker.internal}" "${PG_PORT:-5432}" "${DB_NAME:-app_db}" "$plane"
+            printf 'PGRST_DB_URI=postgres://authenticator_%s:%s@%s:%s/%s?sslmode=%s&application_name=pgrst_%s\n' \
+                "$plane" "$pass_enc" "${DB_HOST:-host.docker.internal}" "${PG_PORT:-5432}" "${DB_NAME:-app_db}" "$PG_SSLMODE" "$plane"
             printf 'PGRST_JWT_SECRET=%s\n' "${JWKS_JSON:-}"
             printf 'PGRST_JWT_AUD=%s\n' "${!aud_var:-}"
             printf 'PGRST_DB_SCHEMAS=%s\n' "${!schemas_var:-api_v1_platform}"
@@ -157,9 +206,10 @@ if $USE_OPENBAO; then
         chmod 600 "$PF"
     done
     LF="$RENDER_DIR/logto.env"
+    logto_pass_enc="$(url_encode_env "LOGTO_DB_PASSWORD")"
     {
-        printf 'DB_URL=postgres://logto:%s@%s:%s/%s?sslmode=disable\n' \
-            "${LOGTO_DB_PASSWORD:-}" "${DB_HOST:-host.docker.internal}" "${LOGTO_DB_PORT:-5432}" "${DB_NAME:-app_db}"
+        printf 'DB_URL=postgres://logto:%s@%s:%s/%s?sslmode=%s\n' \
+            "$logto_pass_enc" "${DB_HOST:-host.docker.internal}" "${LOGTO_DB_PORT:-5432}" "${DB_NAME:-app_db}" "$PG_SSLMODE"
         printf 'ENDPOINT=%s\n' "${LOGTO_ENDPOINT:-}"
         printf 'ADMIN_ENDPOINT=%s\n' "${LOGTO_ADMIN_ENDPOINT:-}"
     } > "$LF"

@@ -1,7 +1,7 @@
 -- =============================================================================
 -- rebuild_iam_menu_20260814_bind.sql — 角色绑定（绕过 rpc_set_role_menus 校验）
 -- 背景: rpc_set_role_menus 校验 role 镜像表存在角色，而 role 表仅同步了
---   role_auditor/citywalk-user（033 已知滞后）；role_super_admin 虽在 Logto
+--   role_auditor/app-user（033 已知滞后）；role_super_admin 虽在 Logto
 --   但未镜像，tenant_admin 是 Logto 组织角色（organization_roles）永远不会
 --   进 user-level role 镜像表 —— 与 055 §4.5 同法直接 INSERT（表无 FK 到 role）
 -- =============================================================================
