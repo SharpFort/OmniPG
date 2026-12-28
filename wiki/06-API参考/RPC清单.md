@@ -2,7 +2,7 @@
 
 本页是 api_v1_platform schema 对外 RPC 的**当前权威索引**：以 `db/api_v1/platform/rpc/*.sql`（44 个文件，2026-08 现状）为准，包含签名、参数、返回与权限门槛。PostgREST 会按「函数名 + 参数」把每个函数暴露为 `POST /rpc/<name>`（无参函数也支持 GET）。
 
-> 范围说明：本页只覆盖 **api_v1_platform 域**（`db/api_v1/platform/`，即 URL 前缀 `/api/v1/platform/*` 重写后的对象）。Schema 布局以 `db/init/02-schemas.sql` 为准（platform / api_v1_platform / ext（扩展宿主）/ net）；PostgREST **运行态以 `gateway/docker-compose.yml` 为权威，仅暴露 api_v1_platform 单 schema**。`gateway/postgrest/postgrest.conf` 参考文件已于 2026-08-19 对齐运行态（单 schema api_v1_platform、`.pg_role`、无 pre-request）；sales/inventory 模块已退役（schema 未创建、对应 URL 路由 2026-08-15 已移除）——详见 [PostgREST 使用指南](./PostgREST使用指南.md) 与 [网关路由](./网关路由.md)。
+> 范围说明：本页只覆盖 **api_v1_platform 域**（`db/api_v1/platform/`，即 URL 前缀 `/api/v1/platform/*` 重写后的对象）。Schema 布局以 `db/init/02-schemas.sql` 为准（platform / api_v1_platform / ext（扩展宿主）/ net）；PostgREST `v18.0` **运行态以 `gateway/docker-compose*.yml` 为权威**（默认暴露 `api_v1_platform`，`PGRST_JWT_ROLE_CLAIM_KEY="$.pg_role"`、`PGRST_DB_COUNT_ALLOWED="exact,estimated"`）。`gateway/postgrest/postgrest.conf` 参考文件已对齐（`jwt-role-claim-key = "$$.pg_role"`、`db-count-allowed = "exact, estimated"`）；sales/inventory 模块已退役（schema 未创建、对应 URL 路由 2026-08-15 已移除）——详见 [PostgREST 使用指南](./PostgREST使用指南.md) 与 [网关路由](./网关路由.md)。
 
 > ⚠️ 历史 API 文档（API接口文档、API速查表、openapi.yaml，已随 docs/ 归档清理）为 Casdoor 时代旧版，其中 `user_login_sso`、`refresh_token_rtr`、`create_user`、`kick_user`、`health_check`、`logout`、`sys_user` 等端点**已删除**，请勿引用。机器可读的最新契约 = PostgREST 根路径 OpenAPI（见 [PostgREST 使用指南](./PostgREST使用指南.md)）。
 

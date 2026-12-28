@@ -11,7 +11,7 @@
 
 ## 版本信息
 
-- **Pigsty 版本**: 随 Pigsty v4.4.0 扩展源安装；实际版本以 `pg_available_extensions` 查询为准
+- **Pigsty 版本**: 随 Pigsty v4.7.0 扩展源安装；实际版本以 `pg_available_extensions` 查询为准
 - **声明位置**: `infra/pigsty.yml`（`pg_extensions` + `pg_databases[].extensions`）
 
 ## 环境隔离策略

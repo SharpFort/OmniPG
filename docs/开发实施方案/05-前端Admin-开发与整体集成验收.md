@@ -926,7 +926,7 @@ Write-Host "=== ALL SMOKE TESTS PASSED ===" -ForegroundColor Green
 # 在 Casdoor Web UI 中修改应用 expireInHours 为 0.0167（约1分钟）
 # 或通过 API 更新：
 curl -X PUT http://localhost:8000/api/update-application \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -d '{
     "owner": "built-in",
     "name": "zero-backend-rbac",

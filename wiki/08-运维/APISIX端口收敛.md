@@ -120,7 +120,7 @@ APISIX_ADMIN_PORT=9180   # 仅内网管理（Admin API + 内置 Dashboard /ui）
 | Control 9092 | 容器内回环 | 其他容器亦不可达 |
 | 9443 | 未映射宿主 | 容器内默认监听但对外不可达 |
 | etcd 2379 | 未映射宿主 | 容器间 `app-etcd:2379` |
-| Admin Key | ⚠️ 需更换 | compose 兜底值仍是官方示例 `edd1c9f034335f136f87ad84b625c8f1`，**非本地环境必须更换**（`openssl rand -hex 16`） |
+| Admin Key | ⚠️ 需更换 | 禁止使用官方示例公开默认值，**非本地环境必须更换**（由 OpenBao 注入或 `openssl rand -hex 16`） |
 
 > Dashboard 只能管理**运行时资源**（路由/插件/上游/消费者）；启动配置（端口、etcd、Admin Key、`enable_admin_ui` 本身）仍只能改 `config.yaml` 后重启容器。
 

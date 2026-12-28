@@ -413,7 +413,7 @@ curl -X POST http://localhost:9080/rpc/user_login_sso \
 **响应：**
 ```json
 {
-  "access_token": "eyJhbGciOiJSUzI1NiIs...",
+  "access_token": "<ACCESS_TOKEN>",
   "username": "admin"
 }
 ```
@@ -422,7 +422,7 @@ curl -X POST http://localhost:9080/rpc/user_login_sso \
 
 ```bash
 curl -X GET http://localhost:9080/rpc/get_current_user \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 **响应：**
@@ -448,7 +448,7 @@ curl -X GET http://localhost:9080/rpc/get_current_user \
 
 ```bash
 curl -X POST http://localhost:9080/rpc/create_user \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..." \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
     "p_username": "newuser",
@@ -469,7 +469,7 @@ curl -X POST http://localhost:9080/rpc/create_user \
 
 ```bash
 curl -X GET "http://localhost:9080/rpc/search_users?p_query=admin&p_status=active&p_limit=10&p_offset=0" \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 **响应：**
@@ -502,7 +502,7 @@ curl -X GET "http://localhost:9080/rpc/search_users?p_query=admin&p_status=activ
 
 ```bash
 curl -X POST http://localhost:9080/rpc/assign_role_to_user \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..." \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
     "p_user_id": "00000000-0000-0000-0000-100000000002",
@@ -519,7 +519,7 @@ true
 
 ```bash
 curl -X GET "http://localhost:9080/rpc/get_dept_tree?p_tenant_id=00000000-0000-0000-0000-000000000001" \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 **响应：**
@@ -541,21 +541,21 @@ curl -X GET "http://localhost:9080/rpc/get_dept_tree?p_tenant_id=00000000-0000-0
 
 ```bash
 curl -X GET "http://localhost:9080/rpc/get_online_users?p_limit=20&p_offset=0" \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 ### 6.8 搜索审计日志
 
 ```bash
 curl -X GET "http://localhost:9080/rpc/search_audit_log?p_table_name=sys_user&p_operation=INSERT&p_limit=20" \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 ### 6.9 登出
 
 ```bash
 curl -X POST http://localhost:9080/rpc/logout \
-  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiIs..."
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
 **响应：**
