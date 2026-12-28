@@ -12,7 +12,7 @@ global_rules:
           - "127.0.0.1/32"
           - "${OUTER_PROXY_CIDR}"
       prometheus: {}
-      # Guard (APISIX 3.17.0): `opentelemetry` is not enabled by default in
+      # Guard (APISIX 3.21.0): `opentelemetry` is not enabled by default in
       # APISIX's built-in plugin list and causes cold-start failure
       # (`unknown plugin [opentelemetry]`). Before uncommenting below, add
       # `opentelemetry` to `plugins:` in gateway/apisix/config.prod.yaml and

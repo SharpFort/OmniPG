@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # 2026-11-22 安全收口（downstream security audit P1-1）：公知默认 key 兜底删除——
-# edd1c9f034335f136f87ad84b625c8f1 为 APISIX 官方示例 key（全网公开），
+# <APISIX_DEFAULT_EXAMPLE_KEY> 为 APISIX 官方示例 key（全网公开），
 # 缺 env 静默回落 = 路由面裸奔。缺失即拒绝执行（fail-closed，对齐 N15 webhook
 # key 同款姿势）；与 compose ${APISIX_ADMIN_KEY:?} 构成双保险
 ADMIN_KEY="${APISIX_ADMIN_KEY:-}"
@@ -59,8 +59,8 @@ fi
 echo "  JWKS fetched OK"
 
 # jwt-auth consumer 引导（2026-11-22 修复，P1 批验证填坑）：
-#   APISIX 3.x jwt-auth 的验签/查表都走 consumer 凭据——plugin_metadata/jwt-auth
-#   在 3.17 源码中无消费方（原 [2] 步骤为无效写操作），真实生效的 consumer 此前
+#   APISIX 3.21.0 jwt-auth 的验签/查表都走 consumer 凭据——plugin_metadata/jwt-auth
+#   在 3.21 源码中无消费方（原 [2] 步骤为无效写操作），真实生效的 consumer 此前
 #   仅存于 etcd（Dashboard 手工创建），清卷/冷启动即丢失 → 认证路由全量 401
 #   （"Invalid user key in JWT token"）。此处代码化重建：
 #   * key = iss claim（同环境全部 Logto token 恒定 → 单 consumer 覆盖全部用户；
@@ -106,7 +106,7 @@ else
   exit 1
 fi
 
-# jwt-auth 插件元数据（历史兼容保留；3.17 的 jwt-auth 不读取 metadata，真实
+# jwt-auth 插件元数据（历史兼容保留；3.21 的 jwt-auth 不读取 metadata，真实
 # 验签走上方 consumer 凭据——留此 PUT 仅作环境快照参考）
 curl -s -X PUT http://localhost:9180/apisix/admin/plugin_metadata/jwt-auth \
   -H "$AUTH" -H 'Content-Type: application/json' \

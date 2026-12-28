@@ -32,27 +32,69 @@ services:
   # 注意: 不映射 2379 到宿主机（Pigsty etcd 已占用 2379），容器间用 app-etcd:2379
   # ===========================================================================
   etcd:
-    image: bitnamilegacy/etcd:3.5.11
+    image: quay.io/coreos/etcd:v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f
     container_name: app-etcd
     restart: unless-stopped
     networks:
       app-net:
         ipv4_address: 172.20.0.8
-    environment:
-      # 2026-11-22 安全收口（P2-1）：etcd 为 APISIX 配置唯一真源，
-      # 匿名可写 = 路由面裸奔。启用 root 密码鉴权（APISIX 侧连接串同步带凭据，
-      # 见 apisix/config.yaml deployment.etcd）；缺失即拒绝起栈（fail-closed）
-      ETCD_ROOT_PASSWORD: "${ETCD_ROOT_PASSWORD:?ETCD_ROOT_PASSWORD must be set in gateway/.env (etcd 无鉴权已收口)}"
-      ETCD_ADVERTISE_CLIENT_URLS: "http://app-etcd:2379"
-      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+    command:
+      - /usr/local/bin/etcd
+      - --data-dir=/var/lib/etcd
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://app-etcd:2379
     volumes:
-      - etcd_data:/bitnami/etcd
+      - etcd_data:/var/lib/etcd
+
+  # One-shot fail-closed auth bootstrap for official quay.io/coreos/etcd image
+  # (official image has no /bin/sh and does not read ETCD_ROOT_PASSWORD).
+  etcd-init:
+    image: apache/apisix:3.21.0-debian@sha256:1741a8e1186e5c39ea10e6b4fb3e682534d1705efb8328195de5b41ad0657380
+    container_name: app-etcd-init
+    restart: "no"
+    networks:
+      - app-net
+    depends_on:
+      - etcd
+    environment:
+      ETCD_ROOT_PASSWORD: "${ETCD_ROOT_PASSWORD:?ETCD_ROOT_PASSWORD must be set in gateway/.env (etcd 无鉴权已收口)}"
+    entrypoint:
+      - /usr/bin/perl
+      - -MIO::Socket::INET
+      - -e
+      - |
+        sub req {
+          my ($$m, $$p, $$b) = @_;
+          my $$s = IO::Socket::INET->new(PeerAddr=>"app-etcd", PeerPort=>2379, Timeout=>3) or return "";
+          my $$hdr = "$$m $$p HTTP/1.1\r\nHost: app-etcd:2379\r\nContent-Type: application/json\r\nConnection: close\r\n";
+          $$hdr .= "Content-Length: " . length($$b) . "\r\n" if defined $$b;
+          print $$s "$$hdr\r\n" . (defined $$b ? $$b : "");
+          local $$/; return <$$s> || "";
+        }
+        my $$ready = 0;
+        for (1..30) {
+          if (req("GET", "/health") =~ /"health":"true"/) { $$ready = 1; last; }
+          sleep 1;
+        }
+        die "etcd not ready\n" unless $$ready;
+        (my $$pw = $$ENV{ETCD_ROOT_PASSWORD}) =~ s/([\\"])/\\$$1/g;
+        my $$auth = req("POST", "/v3/auth/authenticate", "{\"name\":\"root\",\"password\":\"$$pw\"}");
+        if ($$auth =~ /"token":/) { exit 0; }
+        if ($$auth =~ /authentication is not enabled/) {
+          req("POST", "/v3/auth/user/add", "{\"name\":\"root\",\"password\":\"$$pw\"}") =~ /^HTTP\/\S+\s+200/ or die "user/add failed\n";
+          req("POST", "/v3/auth/role/add", "{\"name\":\"root\"}");
+          req("POST", "/v3/auth/user/grant", "{\"user\":\"root\",\"role\":\"root\"}") =~ /^HTTP\/\S+\s+200/ or die "user/grant failed\n";
+          req("POST", "/v3/auth/enable", "{}") =~ /^HTTP\/\S+\s+200/ or die "auth/enable failed\n";
+          req("POST", "/v3/auth/authenticate", "{\"name\":\"root\",\"password\":\"$$pw\"}") =~ /"token":/ or die "auth verify failed\n";
+          exit 0;
+        }
+        die "etcd auth bootstrap failed: $$auth\n";
 
   # ===========================================================================
   # APISIX API 网关（Traditional 模式: 网关 + Admin API + 内置 Dashboard）
   # ===========================================================================
   apisix:
-    image: apache/apisix:3.17.0-debian@sha256:0e5377839f4ff5e322a5686ab6ce6797ba768008aca1bfc9b71149c3b326c4df
+    image: apache/apisix:3.21.0-debian@sha256:1741a8e1186e5c39ea10e6b4fb3e682534d1705efb8328195de5b41ad0657380
     container_name: app-apisix
     restart: unless-stopped
     networks:
@@ -61,7 +103,7 @@ services:
     environment:
       APISIX_WORKER_PROCESSES: "1"
       # 2026-11-22 安全收口（P1-1）：删除公知默认 key 兜底——
-      # edd1c9f034335f136f87ad84b625c8f1 是 APISIX 官方示例 key（全网公开），
+      # APISIX 官方示例 key 全网公开，
       # env 缺失即静默回落 = 任何 LAN 内攻击者可改写全部路由。compose 层 :? 语法
       # 缺失直接拒绝起栈（fail-closed），init-apisix-routes.sh 同款双保险
       APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:?APISIX_ADMIN_KEY must be set in gateway/.env (fail-closed, no default key)}
@@ -79,7 +121,8 @@ services:
     volumes:
       - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
     depends_on:
-      - etcd
+      etcd-init:
+        condition: service_completed_successfully
 
   # ===========================================================================
   # PostgREST API 引擎（数据源: 宿主 Pigsty pgBouncer，经 host.docker.internal:6432）
@@ -88,7 +131,7 @@ services:
   #        pkill pgbouncer && sudo -u postgres /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini &
   # ===========================================================================
   postgrest:
-    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    image: postgrest/postgrest:v18.0@sha256:69ce4e101755c94fd8381ba9a1fc69793a1853fb53dc3482a0771da98205dcaa
     container_name: app-postgrest
     restart: unless-stopped
     networks:
@@ -103,7 +146,8 @@ services:
       PGRST_OPENAPI_MODE: "${PGRST_OPENAPI_MODE:-follow-privileges}"
       PGRST_JWT_SECRET: '${JWKS_JSON}'
       PGRST_JWT_AUD: "${PUBLIC_API_RESOURCE:-https://api.example.com}"
-      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_JWT_ROLE_CLAIM_KEY: "$.pg_role"
+      PGRST_DB_COUNT_ALLOWED: "exact,estimated"
       PGRST_DB_POOL: "20"
       PGRST_DB_PREPARED_STATEMENTS: "true"
       PGRST_DB_CHANNEL_ENABLED: "true"
@@ -132,7 +176,7 @@ services:
   #   类 env 会重写容器内 swagger-initializer.js，覆盖挂载的自定义文件。
   # ===========================================================================
   swagger-ui:
-    image: swaggerapi/swagger-ui:v5.2.0
+    image: swaggerapi/swagger-ui:v5.36.0@sha256:a6c9dae9b7bf7aa691ad8cf76574d0a9c3c8ce6e0d3946d6bb55acc36f24c4e5
     container_name: app-swagger
     restart: unless-stopped
     networks:
@@ -147,7 +191,7 @@ services:
       - "127.0.0.1:8082:8080"
 
   # ===========================================================================
-  # Logto IAM/OAuth 服务 — 自部署 OSS v1.42（替代 Casdoor，05 方案 §4）
+  # Logto IAM/OAuth 服务 — 自部署 OSS v1.47.0（替代 Casdoor，05 方案 §4）
   #   DB: 宿主 PG app_db 的 public schema（host.docker.internal:5432，直连不经 pgbouncer）
   #   端口: 主机 3001(core)/3002(console)，容器内对等（官方默认）
   #   PostgREST 主机端口已平移至 3100

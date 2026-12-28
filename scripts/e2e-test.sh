@@ -1,8 +1,8 @@
 #!/bin/bash
 # ==============================================================================
 # 全系统端到端验收自动化脚本（Logto 版）— 替代 Casdoor 时代版本
-# 架构: Logto OSS v1.42（3001/3002）+ PostgREST（3100，api_v1_platform）
-#        + APISIX（9080，jwt-auth ES384）+ Logto 只读投影视图（users/tenants/tenant_role）
+# 架构: Logto OSS v1.47.0（3001/3002）+ PostgREST v18.0（3100，api_v1_platform）
+#        + APISIX 3.21.0（9080，jwt-auth ES384）+ Logto 只读投影视图（users/tenants/tenant_role）
 # 2026-11-19 批次2d 修复：
 #   * 凭据 fail-fast：E2E_USER/E2E_PASSWORD/APISIX_ADMIN_KEY 不再回退仓库内默认值
 #     （原 Admin@112104 与公开 APISIX admin key 会静默通过仍用默认值的部署）
@@ -274,7 +274,7 @@ echo ""
 echo "📋 Phase 7: 异常恢复"
 
 run_test "RESILIENCE" "Bad Token Rejected" "非法 Token 被拒绝（401）" \
-    bash -c "curl -s -o /dev/null -w '%{http_code}' '$BASE_URL/api/v1/platform/role' -H 'Authorization: Bearer invalid.token.value' | grep -q '401'"
+    bash -c "curl -s -o /dev/null -w '%{http_code}' '$BASE_URL/api/v1/platform/role' -H 'Authorization: Bearer invalid' | grep -q '401'"
 
 run_test "RESILIENCE" "Missing Auth Header" "无 Authorization 头被拒绝（401/403）" \
     bash -c "curl -s -o /dev/null -w '%{http_code}' '$BASE_URL/api/v1/platform/role' | grep -q '40[13]'"

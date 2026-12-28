@@ -1,6 +1,6 @@
 # =============================================================================
 # OmniPG Unified Pigsty Configuration (Single Source of Truth)
-# Target: Pigsty v4.7.0 + PostgreSQL 19 + Ubuntu 26.04 LTS
+# Target: Pigsty v4.7.0 + PostgreSQL 19 (19.0) + Ubuntu 26.04 LTS
 #
 # Rendering:
 #   - Development: bash scripts/render-config.sh development
@@ -14,7 +14,7 @@
 #   - pg_default_hba_rules is cleared to remove Pigsty's default {addr: world} rule.
 #   - Single-node with OpenBao: pin node_cluster explicitly on pg_meta so vault
 #     does not override pg_id's `cls` label (W1 finding).
-#   - OpenBao v2.7.3 configures declarative audit/ in /etc/openbao/openbao.hcl;
+#   - OpenBao v2.7.4 configures declarative audit/ in /etc/openbao/openbao.hcl;
 #     do NOT re-enable audit devices dynamically via API (W1 finding).
 #   - Pigsty infra role may append 80/tcp to UFW; in pure-IP dev/private hosts
 #     verify with `ufw status verbose` and remove 80/tcp if unintended (W1 finding).
@@ -206,6 +206,14 @@ all:
         nginx_enabled: true
         grafana_enabled: true
         grafana_anon_enabled: false
+        # Security advisory (CVE-2026-142621, CVSS 9.2 CRITICAL, fixed in 13.4.1):
+        #   Ensure Grafana >= 13.4.1 and enforce defense-in-depth in /etc/grafana/grafana.ini:
+        #     [feature_toggles]
+        #     sqlExpressions = false
+        # Host companion baseline (2026-12-28): PG 19.0, PostGIS 3.7.1, OpenBao v2.7.4,
+        #   pgBackRest 2.60.2, PgBouncer 1.26.2, Patroni v5.0.0, lego v5.10.3,
+        #   VictoriaMetrics v1.159.0, VictoriaLogs v1.57.0, VictoriaTraces v0.13.0,
+        #   Vector v0.64.0, Alertmanager v0.35.1, cloudflared 2026.12.2.
         victoriametrics_enabled: true
         victorialogs_enabled: true
         victoriatraces_enabled: true
@@ -237,7 +245,7 @@ all:
 
     # Optional OpenBao (Pigsty v4.7 VAULT module, single-node or HA raft).
     # Uncomment and configure via OpenBao deployment playbook (./vault.yml -l vault).
-    # Note: OpenBao v2.7.3 sets declarative audit/ in /etc/openbao/openbao.hcl (W1).
+    # Note: OpenBao v2.7.4 sets declarative audit/ in /etc/openbao/openbao.hcl (W1).
     # vault:
     #   hosts:
     #     127.0.0.1: { vault_seq: 1 }

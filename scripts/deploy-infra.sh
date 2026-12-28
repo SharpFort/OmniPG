@@ -144,7 +144,11 @@ ERRORS=0
 # PostgreSQL（仅 db/all 模式部署了 PG；gateway 模式跳过——2026-11-19 批次2d 修复：
 #   原实现无视 MODE 无条件验证，gateway 模式必然误报失败）
 if [ "$MODE" != "gateway" ]; then
-    if PGPASSWORD=${DB_PASSWORD:-admin@password} psql -h 127.0.0.1 -U app_owner -d app_db -c "SELECT 1" &>/dev/null; then
+    if [ -z "${DB_PASSWORD:-}" ]; then
+        echo "  ❌ 缺少 DB_PASSWORD（渲染产物 .deploy-render/.env 或环境变量提供）" >&2
+        exit 2
+    fi
+    if PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U app_owner -d app_db -c "SELECT 1" &>/dev/null; then
         echo "  ✅ PostgreSQL: 连接成功"
     else
         echo "  ❌ PostgreSQL: 连接失败"
@@ -152,7 +156,7 @@ if [ "$MODE" != "gateway" ]; then
     fi
 
     # pgBouncer
-    if PGPASSWORD=${DB_PASSWORD:-admin@password} psql -h 127.0.0.1 -p 6432 -U app_owner -d app_db -c "SELECT 1" &>/dev/null; then
+    if PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -p 6432 -U app_owner -d app_db -c "SELECT 1" &>/dev/null; then
         echo "  ✅ pgBouncer: 连接成功"
     else
         echo "  ❌ pgBouncer: 连接失败"

@@ -6,7 +6,7 @@
 # 覆盖:   docs/审查文档/22号 §七 验证清单（8 项；Casdoor/Syncer 已于 2026-08-19 退役移除）
 # 依赖:   docker, curl, psql（宿主 Pigsty 自带）, python3
 # 退出码: 0 = 全部通过；1 = 存在失败项
-# 注意:   需要 gateway/.env（cp .env.development gateway/.env）
+# 注意:   需要 gateway/.env（cp gateway/.env.example gateway/.env）
 # =============================================================================
 set -uo pipefail
 
@@ -59,18 +59,24 @@ if [ -f gateway/.env ]; then
     source gateway/.env; set +a
     echo "  ✅ gateway/.env 已加载"
 else
-    echo "  ⚠️ gateway/.env 不存在，部分检查将使用默认值（建议: cp .env.development gateway/.env）"
+    echo "  ⚠️ gateway/.env 不存在，需通过环境变量提供凭据（建议: cp gateway/.env.example gateway/.env）"
 fi
 
-# 可覆盖变量
-APISIX_ADMIN_KEY="${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}"
-AUTHENTICATOR_PASSWORD="${AUTHENTICATOR_PASSWORD:-authenticator_dev_pass}"
-LOGIN_USER="${LOGIN_USER:-admin}"
-LOGIN_PASS="${LOGIN_PASS:-admin123}"
+# Fail-closed 凭据校验（禁止回退公知默认密钥/弱口令）
+APISIX_ADMIN_KEY="${APISIX_ADMIN_KEY:-}"
+AUTHENTICATOR_PASSWORD="${AUTHENTICATOR_PASSWORD:-}"
+if [ -z "$APISIX_ADMIN_KEY" ]; then
+    echo "  ❌ 缺少 APISIX_ADMIN_KEY（gateway/.env 或环境变量）" >&2
+    exit 2
+fi
+if [ -z "$AUTHENTICATOR_PASSWORD" ]; then
+    echo "  ❌ 缺少 AUTHENTICATOR_PASSWORD（gateway/.env 或环境变量）" >&2
+    exit 2
+fi
 
-# ---------------------------------------------------------------- 1/10 网络链路
+# ---------------------------------------------------------------- 1/8 网络链路
 echo ""
-echo "【1/10】网络链路（容器 → 宿主 pgBouncer 6432）..."
+echo "【1/8】网络链路（容器 → 宿主 pgBouncer 6432）..."
 NET=$(docker network ls --format '{{.Name}}' | grep -E 'app-net$' | head -1)
 if [ -z "$NET" ]; then
     log_fail "找不到 app-net 网络（是否已 docker compose up -d？）"
@@ -83,18 +89,18 @@ else
     fi
 fi
 
-# ---------------------------------------------------------------- 2/10 宿主 pgBouncer
+# ---------------------------------------------------------------- 2/8 宿主 pgBouncer
 echo ""
-echo "【2/10】宿主 pgBouncer（127.0.0.1:6432）..."
+echo "【2/8】宿主 pgBouncer（127.0.0.1:6432）..."
 if PGPASSWORD="$AUTHENTICATOR_PASSWORD" psql -h 127.0.0.1 -p 6432 -U authenticator -d app_db -tAc "SELECT 1" >/dev/null 2>&1; then
     log_pass "pgBouncer 连接成功（authenticator 角色可登录；PostgREST 经 6432）"
 else
     log_fail "pgBouncer 连接失败。检查: userlist.txt 是否已重载（pkill pgbouncer && sudo -u postgres /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini &）/ systemctl 状态 / pg_hba"
 fi
 
-# ---------------------------------------------------------------- 3/10 PostgREST
+# ---------------------------------------------------------------- 3/8 PostgREST
 echo ""
-echo "【3/10】PostgREST OpenAPI（:3100）..."
+echo "【3/8】PostgREST OpenAPI（:3100）..."
 LEN=$(curl -s --max-time 10 http://localhost:3100/ | wc -c)
 if [ "${LEN:-0}" -gt 2000 ]; then
     log_pass "OpenAPI 完整（$LEN 字符）"
@@ -122,16 +128,16 @@ fi
 
 # ---------------------------------------------------------------- 6/8 路由清单
 echo ""
-echo "【6/8】路由清单（Admin API，预期 7 条）..."
+echo "【6/8】路由清单（Admin API，预期 9 条）..."
 ROUTE_COUNT=$(curl -s --max-time 5 http://localhost:9180/apisix/admin/routes \
     -H "X-API-KEY: ${APISIX_ADMIN_KEY}" \
     | "$PYTHON_BIN" -c 'import sys,json; print(len(json.load(sys.stdin)["list"]))' 2>/dev/null || echo "err")
-if [ "$ROUTE_COUNT" = "7" ]; then
-    log_pass "路由 7/7（logto_jwks/logto_proxy/webhook_logto/ensure_user/api_v1_platform/rpc_all/catch_all）"
+if [ "$ROUTE_COUNT" = "9" ]; then
+    log_pass "路由 9/9（logto_jwks/logto_proxy/webhook_logto/ensure_user/public_anon/app_portal/api_v1_platform/rpc_all/catch_all）"
 elif [ "$ROUTE_COUNT" = "err" ] || [ -z "$ROUTE_COUNT" ]; then
     log_fail "Admin API 不可用（检查 APISIX_ADMIN_KEY / 9180 内网可达）"
 else
-    log_fail "路由数量异常: $ROUTE_COUNT（预期 7，运行 bash scripts/init-apisix-routes.sh 重建）"
+    log_fail "路由数量异常: $ROUTE_COUNT（预期 9，运行 bash scripts/init-apisix-routes.sh 重建）"
 fi
 
 # ---------------------------------------------------------------- 7/8 Logto OIDC

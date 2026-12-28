@@ -200,6 +200,8 @@ if $USE_OPENBAO; then
                 "$plane" "$pass_enc" "${DB_HOST:-host.docker.internal}" "${PG_PORT:-5432}" "${DB_NAME:-app_db}" "$PG_SSLMODE" "$plane"
             printf 'PGRST_JWT_SECRET=%s\n' "${JWKS_JSON:-}"
             printf 'PGRST_JWT_AUD=%s\n' "${!aud_var:-}"
+            printf 'PGRST_JWT_ROLE_CLAIM_KEY=$.pg_role\n'
+            printf 'PGRST_DB_COUNT_ALLOWED=exact,estimated\n'
             printf 'PGRST_DB_SCHEMAS=%s\n' "${!schemas_var:-api_v1_platform}"
             printf 'PGRST_DB_POOL=%s\n' "${!pool_var:-10}"
         } > "$PF"

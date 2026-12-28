@@ -27,7 +27,7 @@ networks:
 
 services:
   postgrest-public:
-    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    image: postgrest/postgrest:v18.0@sha256:69ce4e101755c94fd8381ba9a1fc69793a1853fb53dc3482a0771da98205dcaa
     container_name: omnipg-postgrest-public
     restart: unless-stopped
     read_only: true
@@ -55,7 +55,8 @@ services:
       PGRST_DB_TX_END: "commit"
       PGRST_JWT_SECRET: "${JWKS_JSON:-}"
       PGRST_JWT_AUD: "${PUBLIC_API_RESOURCE:-https://api.example.com}"
-      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_JWT_ROLE_CLAIM_KEY: "$.pg_role"
+      PGRST_DB_COUNT_ALLOWED: "exact,estimated"
       PGRST_DB_MAX_ROWS: "1000"
       PGRST_DB_AGGREGATES_ENABLED: "false"
       PGRST_OPENAPI_MODE: "disabled"
@@ -79,7 +80,7 @@ services:
           cpus: "1.0"
 
   postgrest-admin:
-    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    image: postgrest/postgrest:v18.0@sha256:69ce4e101755c94fd8381ba9a1fc69793a1853fb53dc3482a0771da98205dcaa
     container_name: omnipg-postgrest-admin
     restart: unless-stopped
     read_only: true
@@ -107,7 +108,8 @@ services:
       PGRST_DB_TX_END: "commit"
       PGRST_JWT_SECRET: "${JWKS_JSON:-}"
       PGRST_JWT_AUD: "${ADMIN_API_RESOURCE:-https://admin-api.example.com}"
-      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_JWT_ROLE_CLAIM_KEY: "$.pg_role"
+      PGRST_DB_COUNT_ALLOWED: "exact,estimated"
       PGRST_DB_MAX_ROWS: "1000"
       PGRST_DB_AGGREGATES_ENABLED: "false"
       PGRST_OPENAPI_MODE: "disabled"
@@ -131,7 +133,7 @@ services:
           cpus: "1.0"
 
   postgrest-service:
-    image: postgrest/postgrest:v14.15@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326
+    image: postgrest/postgrest:v18.0@sha256:69ce4e101755c94fd8381ba9a1fc69793a1853fb53dc3482a0771da98205dcaa
     container_name: omnipg-postgrest-service
     restart: unless-stopped
     read_only: true
@@ -159,7 +161,8 @@ services:
       PGRST_DB_TX_END: "commit"
       PGRST_JWT_SECRET: "${JWKS_JSON:-}"
       PGRST_JWT_AUD: "${SERVICE_API_RESOURCE:-https://svc-api.example.com}"
-      PGRST_JWT_ROLE_CLAIM_KEY: ".pg_role"
+      PGRST_JWT_ROLE_CLAIM_KEY: "$.pg_role"
+      PGRST_DB_COUNT_ALLOWED: "exact,estimated"
       PGRST_DB_MAX_ROWS: "1000"
       PGRST_DB_AGGREGATES_ENABLED: "false"
       PGRST_OPENAPI_MODE: "disabled"
@@ -183,7 +186,7 @@ services:
           cpus: "1.0"
 
   apisix:
-    image: apache/apisix:3.17.0-debian@sha256:0e5377839f4ff5e322a5686ab6ce6797ba768008aca1bfc9b71149c3b326c4df
+    image: apache/apisix:3.21.0-debian@sha256:1741a8e1186e5c39ea10e6b4fb3e682534d1705efb8328195de5b41ad0657380
     container_name: omnipg-apisix
     restart: unless-stopped
     security_opt:
@@ -205,7 +208,7 @@ services:
       postgrest-service:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:7085/status/ready >/dev/null || exit 1"]
+      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "my $$s=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>7085,Timeout=>3)||exit 1; print $$s qq(GET /status/ready HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n); my $$r=<$$s>; exit(($$r && $$r=~m{^HTTP/\\S+\\s+200})?0:1)"]
       interval: 15s
       timeout: 5s
       retries: 3
