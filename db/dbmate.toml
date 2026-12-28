@@ -1,2 +1,3 @@
-database_url = "postgres://app_owner:admin%40password@127.0.0.1:5432/app_db?sslmode=disable"
+# Replace <FROM_OPENBAO_DB_PASSWORD> or override via --url / DBMATE_DATABASE_URL (see scripts/migrate.sh)
+database_url = "postgres://app_owner:<FROM_OPENBAO_DB_PASSWORD>@127.0.0.1:5432/app_db?sslmode=disable"
 migrations_dir = "./migrations/platform"

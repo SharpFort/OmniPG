@@ -1,8 +1,8 @@
 # OmniPG 开发环境 — 一键启动/停止指南
 
 > **适用项目：** 零后端代码统一权限管理系统  
-> **更新日期：** 2026-07-23  
-> **位置：** `E:\Projects\OmniPG\scripts\`
+> **更新日期：** 2026-12-28
+> **位置：** `scripts/`
 
 ---
 
@@ -21,7 +21,7 @@
 ### 前提条件
 
 1. **WSL2 Ubuntu 26.04** 已安装
-2. **Pigsty v4.4.0** 已部署（首次部署见下文）
+2. **Pigsty v4.7.0** 已部署（首次部署见下文）
 3. **Docker Desktop WSL2 集成** 已启用（可选，用于 Docker Compose 服务）
 
 ### 一键启动
@@ -32,11 +32,11 @@ cd ~/OmniPG/scripts   # 或 cd /mnt/e/Projects/OmniPG/scripts
 ```
 
 启动脚本会自动：
-1. 启动 PostgreSQL 18 + pgBouncer
-2. 启动 Redis + etcd
-3. 启动 Grafana
+1. 启动 PostgreSQL 19 (19.0) + pgBouncer（可选）
+2. 启动 etcd（如启用）
+3. 启动 Grafana（确保 `>= 13.4.1` 并禁用 `[feature_toggles] sqlExpressions = false` 防护 `CVE-2026-142621`）
 4. 检查并启动 Docker
-5. 启动 Docker Compose 服务（APISIX/PostgREST/Logto）
+5. 启动 Docker Compose 服务（APISIX 3.21.0 / PostgREST v18.0 / Logto 1.47.0 / Swagger UI v5.36.0 / etcd v3.6.18）
 6. 验证所有服务健康状态
 
 ---
@@ -68,7 +68,7 @@ cat /etc/wsl.conf
 
 ```bash
 # 下载 Pigsty
-curl -fsSL https://pigsty.cc/get | bash -s v4.4.0
+curl -fsSL https://pigsty.cc/get | bash -s v4.7.0
 
 cd ~/pigsty
 
@@ -89,29 +89,24 @@ cd ~/pigsty
 ./etcd.yml
 ```
 
-### 4. 配置 PostgreSQL
+### 4. 配置 PostgreSQL（权威通道为 Pigsty `infra/pigsty.yml.tpl`）
 
 ```bash
-# 创建用户和数据库
-su - postgres -c "psql -c \"CREATE USER app_owner WITH PASSWORD 'dev_password_change_me' CREATEDB;\""
-su - postgres -c "psql -c \"CREATE USER authenticator WITH PASSWORD 'authenticator_dev_pass';\""
+# 创建用户和数据库（生产凭据由 OpenBao 注入，切勿使用默认口令）
+su - postgres -c "psql -c \"CREATE USER app_owner WITH PASSWORD '<FROM_OPENBAO_DB_PASSWORD>' CREATEDB;\""
+su - postgres -c "psql -c \"CREATE USER authenticator_public WITH NOINHERIT LOGIN PASSWORD '<FROM_OPENBAO_AUTH_PUBLIC_PASS>';\""
 
 su - postgres -c "psql -c \"CREATE ROLE web_anon NOLOGIN;\""
 su - postgres -c "psql -c \"CREATE DATABASE app_db OWNER app_owner;\""
 
-# 安装扩展（2026-08-19：权威 = Pigsty infra/pigsty.yml，pgsodium/pgaudit/pg_pwhash 已退役；
-#   以下为本地验证环境手动安装的最小集，生产一律走 Pigsty）
-su - postgres -c "psql -d app_db -c \"CREATE EXTENSION IF NOT EXISTS pgcrypto, pg_net, pgtap;\""
-
-# 配置 shared_preload_libraries
-echo "shared_preload_libraries = 'pg_net,pg_cron'" >> /etc/postgresql/18/main/postgresql.conf
-su - postgres -c "psql -d app_db -c \"CREATE EXTENSION IF NOT EXISTS pg_net;\""
+# 安装扩展（权威 = Pigsty infra/pigsty.yml.tpl；pgsodium/pg_net 已退役）
+su - postgres -c "psql -d app_db -c \"CREATE SCHEMA IF NOT EXISTS ext; CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA ext; CREATE EXTENSION IF NOT EXISTS pgtap SCHEMA ext;\""
 
 # 重启
-systemctl restart postgresql@18-main
+systemctl restart postgresql@19-main
 ```
 
-### 5. 配置 pgBouncer
+### 5. 配置 pgBouncer（可选，3-plane 下 PostgREST 直连 PG 5432）
 
 ```bash
 sudo mkdir -p /etc/pgbouncer
@@ -122,18 +117,16 @@ app_db = host=127.0.0.1 port=5432 dbname=app_db
 [pgbouncer]
 listen_addr = 0.0.0.0
 listen_port = 6432
-auth_type = md5
+auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
-pool_mode = session
+pool_mode = transaction
 max_client_conn = 100
 default_pool_size = 20
 EOF
 
-sudo tee /etc/pgbouncer/userlist.txt > /dev/null <<EOF
-"app_owner" "dev_password_change_me"
-"authenticator" "authenticator_dev_pass"
-
-EOF
+# 使用 scripts/pgbouncer-userlist-scram.sh 从 pg_authid 生成 SCRAM verifier（禁止明文口令）
+sudo -u postgres ./scripts/pgbouncer-userlist-scram.sh app_owner,logto \
+  | sudo tee /etc/pgbouncer/userlist.txt > /dev/null
 
 sudo chown postgres:postgres /etc/pgbouncer/*
 sudo chmod 640 /etc/pgbouncer/userlist.txt
@@ -156,11 +149,11 @@ sudo -u postgres /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini &
 ### 8. 验证
 
 ```bash
-# 测试 PG
-PGPASSWORD=dev_password_change_me psql -h 127.0.0.1 -U app_owner -d app_db -c "SELECT 1"
+# 测试 PG（使用环境或 OpenBao 渲染的 DB_PASSWORD）
+PGPASSWORD="<FROM_OPENBAO_DB_PASSWORD>" psql -h 127.0.0.1 -U app_owner -d app_db -c "SELECT 1"
 
 # 测试 pgBouncer
-PGPASSWORD=dev_password_change_me psql -h 127.0.0.1 -p 6432 -U app_owner -d app_db -c "SELECT 1"
+PGPASSWORD="<FROM_OPENBAO_DB_PASSWORD>" psql -h 127.0.0.1 -p 6432 -U app_owner -d app_db -c "SELECT 1"
 
 # 测试 Redis
 redis-cli ping
@@ -182,14 +175,15 @@ curl -s http://localhost:3000/api/health
 | 6432 | pgBouncer | `psql -h localhost -p 6432 -U app_owner -d app_db` |
 | 6379 | Redis | `redis-cli -h localhost ping` |
 | 2379 | etcd | `curl -k https://localhost:2379/health` |
-| 3000 | Grafana | http://localhost:3000 (admin/pigsty) |
-| 8428 | VictoriaMetrics | http://localhost:8428 |
-| 9428 | VictoriaLogs | http://localhost:9428 |
-| 9080 | APISIX 数据面 (Docker) | http://localhost:9080（唯一对外端口） |
-| 9180 | APISIX Admin + Dashboard (Docker) | http://localhost:9180/ui（仅内网管理） |
+| 3000 | Grafana (`>= 13.4.1`) | http://localhost:3000 (凭据由 OpenBao 注入) |
+| 8428 | VictoriaMetrics (`v1.159.0`) | http://localhost:8428 |
+| 9428 | VictoriaLogs (`v1.57.0`) | http://localhost:9428 |
+| 9080 | APISIX 3.21.0 数据面 (Docker) | http://localhost:9080（唯一对外端口） |
+| 9180 | APISIX Admin + Dashboard (Docker, dev-only) | http://localhost:9180/ui（仅本机回环） |
 | 7085 | APISIX Status API (Docker) | http://localhost:7085/status（仅本机回环） |
-| 3001 | Logto (Docker) | http://localhost:3001 (Console 3002) |
-| 8082 | Swagger UI (Docker) | http://localhost:8082 |
+| 3100 | PostgREST v18.0 (Docker, dev-only) | http://localhost:3100（仅本机回环） |
+| 3001 | Logto 1.47.0 (Docker) | http://localhost:3001 (Console 3002) |
+| 8082 | Swagger UI v5.36.0 (Docker, dev-only) | http://localhost:8082 |
 
 ---
 
@@ -217,9 +211,9 @@ sudo -u postgres /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini &
 
 ```bash
 # 确保 listen_addresses 包含 localhost
-grep listen_addresses /etc/postgresql/18/main/postgresql.conf
+grep listen_addresses /etc/postgresql/19/main/postgresql.conf
 # 确保 pg_hba.conf 允许本地 TCP 连接
-grep -v '^#' /etc/postgresql/18/main/pg_hba.conf | grep -v '^$'
+grep -v '^#' /etc/postgresql/19/main/pg_hba.conf | grep -v '^$'
 ```
 
 ### Docker 不可用
@@ -231,23 +225,23 @@ grep -v '^#' /etc/postgresql/18/main/pg_hba.conf | grep -v '^$'
 ## 七、目录结构
 
 ```
-E:\Projects\OmniPG\
-├── scripts\
+OmniPG/
+├── scripts/
 │   ├── start.sh          # 一键启动
 │   ├── stop.sh           # 一键停止
 │   └── README.md         # 本文档
-├── docs\                 # 文档
-├── db\                   # 数据库脚本
-├── gateway\              # 网关代码 (Docker + APISIX + PostgREST)
+├── docs/                 # 文档
+├── db/                   # 数据库脚本
+├── gateway/              # 网关代码 (Docker + APISIX + PostgREST + Logto)
 │   ├── docker-compose.yml
-│   ├── apisix\
-│   └── postgrest\
-├── infra\                # Pigsty 基础设施配置
+│   ├── docker-compose.prod.yml
+│   ├── apisix/
+│   └── postgrest/
+├── infra/                # Pigsty 基础设施配置
+│   ├── pigsty.yml.tpl
 │   ├── pigsty.yml
 │   ├── pg_hba.conf
 │   ├── pgbouncer.ini
-│   ├── redis.conf
-│   ├── postgresql.conf
-│   └── userlist.txt
-└── .env                  # 环境变量
+│   └── userlist.txt.tpl
+└── .env.example          # 环境变量模板
 ```

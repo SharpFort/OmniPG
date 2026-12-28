@@ -1,4 +1,4 @@
-# OpenBao Integration Guide (`OmniPG v1.1.0`)
+# OpenBao Integration Guide (`OmniPG v1.2.0`)
 
 This document describes the generic, project-agnostic OpenBao secrets lifecycle bundled with `OmniPG`:
 
@@ -31,7 +31,7 @@ What `scripts/bao-bootstrap.sh` does:
 
 - Validates `PROJECT_NAME`, `ENV` (`dev|staging|prod`), and mount names (`BAO_KV_MOUNT=secret`, `BAO_TRANSIT_MOUNT=transit`, optional `--enable-pki` with `BAO_PKI_MOUNT=pki`).
 - Idempotently enables `kv-v2` and `transit` (plus optional `pki`), failing closed if an existing mount has an incompatible engine type.
-- Does **not** dynamically enable audit devices (OpenBao v2.7+ configures declarative `audit/` in `/etc/openbao/openbao.hcl`).
+- Does **not** dynamically enable audit devices (OpenBao v2.7.x — latest verified `v2.7.4` — configures declarative `audit/` in `/etc/openbao/openbao.hcl`).
 - Writes environment-isolated least-privilege HCL policies:
 
 | Policy Name | Scope | Intended Consumer |
@@ -163,3 +163,4 @@ Only enable `env://` in non-production environments with an explicit prefix allo
 - Run a periodic token renewal job against `/etc/openbao/render.token` (and `/etc/openbao/backup.token`) and alert if renewal fails or TTL drops below threshold.
 - Periodically verify restore procedures in an isolated environment: decrypt with `openssl enc -d -aes-256-cbc -pbkdf2`, verify `.sha256`, and inspect/restore into a disposable OpenBao node.
 - Keep all rendered runtime files on tmpfs (`/run/<project>/`) with `0600` permissions (or `0640` group-restricted where a container UID must read read-only config).
+- Keep host Grafana on **`>= v13.4.1`** (fixes `CVE-2026-142621`, CVSS 9.2 CRITICAL) and set `[feature_toggles] sqlExpressions = false` in `grafana.ini` as defense-in-depth.

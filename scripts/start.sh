@@ -126,7 +126,7 @@ fi
 log_step "4/5 验证服务状态..."
 ERRORS=0
 
-# 凭据从渲染产物读取（批次2d前置：原 PGPASSWORD=admin@password 明文硬编码两处；
+# 凭据从渲染产物读取（批次2d前置：移除原明文默认密码硬编码；
 # 输出信息中的密码同步脱敏）
 GW_ENV="$PROJECT_DIR/gateway/.env"
 env_val() { [ -f "$GW_ENV" ] || return 0; grep -m1 -E "^$1=" "$GW_ENV" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '\r' || true; }

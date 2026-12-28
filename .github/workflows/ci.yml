@@ -14,7 +14,7 @@ jobs:
     name: Secret & .env Tracking Guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Forbid tracked non-example .env files
@@ -29,7 +29,7 @@ jobs:
       - name: Gitleaks secret scan (open-source CLI, zero license required)
         run: |
           set -euo pipefail
-          GL_VER="8.24.3"
+          GL_VER="8.30.1"
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/gitleaks_${GL_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tgz
           tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           rm -f /tmp/gitleaks.tgz
@@ -43,12 +43,14 @@ jobs:
           fi
           echo "Scanning commit range: $RANGE"
           gitleaks git --no-banner --redact --log-opts="$RANGE" --exit-code 1 .
+          echo "Scanning working tree (--no-git)..."
+          gitleaks detect --no-banner --no-git --redact --exit-code 1 .
 
   infra-check:
     name: Pigsty Single-Source & Extensions Guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Python deps
         run: pip install pyyaml yamllint
       - name: YAML lint
@@ -65,7 +67,7 @@ jobs:
     name: Shell Syntax, ASCII/LF & Public-Repo Hygiene Guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Run shell syntax, ASCII/LF, shellcheck & leak guard
@@ -85,16 +87,27 @@ jobs:
     name: 3-Plane Gateway & Trivy Security Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Validate production Docker Compose
-        run: docker compose -f gateway/docker-compose.prod.yml config --quiet
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate production and dev Docker Compose
+        run: |
+          docker compose -f gateway/docker-compose.prod.yml config --quiet
+          ETCD_ROOT_PASSWORD=ci_dummy APISIX_ADMIN_KEY=ci_dummy AUTHENTICATOR_PASSWORD=ci_dummy LOGTO_DB_PASSWORD=ci_dummy JWKS_JSON='{}' \
+            docker compose -f gateway/docker-compose.yml config --quiet
       - name: Build pinned Logto with --strict patch verification
         run: docker build -f gateway/logto/Dockerfile gateway/
       - name: Trivy config scan (HIGH/CRITICAL blocking, pinned digest)
         run: |
           docker run --rm -v "${PWD}/gateway:/src:ro" \
-            aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             config /src --severity HIGH,CRITICAL --exit-code 1
+
+  gateway-smoke:
+    name: PostgREST v18.0 + APISIX 3.21.0 Live Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run PostgREST v18.0 and APISIX 3.21.0 negative/positive smoke tests
+        run: bash scripts/ci-gateway-smoke.sh
 
   db-migrate-test:
     name: DB Matrix Check (PG${{ matrix.pg_version }})
@@ -102,10 +115,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: ["19", "18"]
+        include:
+          - pg_version: "19"
+            pg_image: "postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8"
+          - pg_version: "18"
+            pg_image: "postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
     services:
       postgres:
-        image: postgres:${{ matrix.pg_version }}
+        image: ${{ matrix.pg_image }}
         env:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: test_db
@@ -117,10 +134,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Install dbmate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dbmate (pinned v2.39.0)
         run: |
-          curl -fsSL https://github.com/amacneil/dbmate/releases/latest/download/dbmate-linux-amd64 -o dbmate
+          curl -fsSL https://github.com/amacneil/dbmate/releases/download/v2.39.0/dbmate-linux-amd64 -o dbmate
           chmod +x dbmate
           sudo mv dbmate /usr/local/bin/
       - name: Initialize DB schema, run real dbmate up, apply src/api_v1 and verify security_invoker

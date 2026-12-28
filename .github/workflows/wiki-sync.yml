@@ -20,13 +20,13 @@ jobs:
   publish-wiki:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 拍平 wiki（GitHub Wiki 不支持子目录）
         run: python3 scripts/flatten_wiki.py wiki-flat
 
       - name: 同步到 GitHub Wiki 仓库
-        uses: Andrew-Chen-Wang/github-wiki-action@v5
+        uses: Andrew-Chen-Wang/github-wiki-action@1bbb4280446f9630e8e21a18012cbacf3b0f992e # v5.0.6
         with:
           path: wiki-flat
           disable-empty-commits: true

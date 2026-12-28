@@ -1,35 +1,36 @@
 # PostgREST 使用指南
 
-PostgREST 是本项目对外 API 层的执行引擎：它把 PostgreSQL（platform schema 的业务逻辑 + api_v1_* 暴露层）自动映射为 RESTful API，是「数据库即后端」架构的 HTTP 出口。本文以当前代码为准（`gateway/postgrest/postgrest.conf` + `gateway/docker-compose.yml` 环境变量），介绍入口、鉴权、查询语法、RPC 调用与排障。
+PostgREST 是本项目对外 API 层的执行引擎（`v18.0`）：生产环境采用 `gateway/docker-compose.prod.yml` 三平面隔离（`postgrest-public` / `postgrest-admin` / `postgrest-service`），开发环境使用 `gateway/docker-compose.yml`。本文结合 `gateway/postgrest/postgrest.conf` 参考文件介绍入口、鉴权、查询语法、RPC 调用与排障。
 
 ## 入口与端口
 
-PostgREST 以 Docker 容器运行（`gateway/docker-compose.yml` 中 `postgrest` 服务，镜像 `postgrest/postgrest:v14.15`）：
+PostgREST 以 Docker 容器运行（镜像 `postgrest/postgrest:v18.0`，通过 `@sha256:` 钉死）：
 
 | 项 | 值 | 来源 |
 |:---|:---|:---|
 | 容器内监听 | `0.0.0.0:3000` | `postgrest.conf` `server-host/server-port` |
 | 宿主机映射 | `3100:3000` | `docker-compose.yml` |
 | OpenAPI / 根路径 | `http://localhost:3100/` | 返回 OpenAPI JSON |
-| Swagger UI | `http://localhost:8082/` | 独立 `swagger-ui` 容器 |
+| Swagger UI | `http://localhost:8082/` | 独立 `swagger-ui` 容器（`v5.36.0`，仅开发环境；生产已禁用） |
 | 数据库连接 | `postgres://authenticator:***@host.docker.internal:6432/app_db?sslmode=disable`（经宿主 pgBouncer） | compose 环境变量 |
 | 匿名角色 | `web_anon` | `db-anon-role` |
 
-> ⚠️ 配置优先级（运行态权威）：PostgREST 环境变量（compose 的 `PGRST_*`）覆盖配置文件。**运行态以 `gateway/docker-compose.yml` 为权威**，`gateway/postgrest/postgrest.conf` 仅是参考文件（2026-08-19 已与运行态对齐：单 schema api_v1_platform、`.pg_role`、无 pre-request）。当前 PostgREST 宿主端口为 **3100**（3001/3002 已让给 Logto core/console）；`PGRST_PORT` 已在各 `.env*` 与 `gateway/.env.example` 统一定为 3100（2026-08-27）。
+> ⚠️ 配置优先级（运行态权威）：PostgREST 环境变量（compose 的 `PGRST_*`）覆盖配置文件。**生产以 `gateway/docker-compose.prod.yml` 为权威、开发以 `gateway/docker-compose.yml` 为权威**，`gateway/postgrest/postgrest.conf` 仅是参考文件。注意：`v18.0` 起必须在环境变量中使用 `"$.pg_role"`，在 `postgrest.conf` 中使用 `"$$.pg_role"`（转义 `$`），并配置 `PGRST_DB_COUNT_ALLOWED="exact,estimated"`（配置文件为 `db-count-allowed = "exact, estimated"`）。
 
 ### 实际生效的关键配置（compose 环境变量为准）
 
 | 配置 | compose 值 | conf 文件值 | 说明 |
 |:---|:---|:---|:---|
-| `PGRST_DB_SCHEMAS` | `api_v1_platform` | `api_v1_platform`（2026-08-19 已对齐） | **以 compose 为运行态权威**：只暴露 api_v1_platform 单 schema（sales/inventory 已退役，见下节） |
-| `PGRST_DB_EXTRA_SEARCH_PATH` | `api_v1_platform,platform,ext` | `api_v1_platform, platform, ext`（2026-08-19 已对齐） | 函数解析路径，platform 用于调用底层逻辑 |
-| `PGRST_DB_PRE_REQUEST` | `""`（空） | `api_v1_platform.check_token_blacklist` | **已退役**：`db/init/02-schemas.sql` 明确 token 黑名单/会话吊销交给 Logto（D12），pre-request 清空 |
-| `PGRST_JWT_SECRET` | `${JWKS_JSON}` | 同 | JWT 验签密钥：开发环境 = HS256 对称密钥（JWKS_JSON 的 oct key）；staging/production = Logto JWKS 公钥（RS256），算法口径见「鉴权」节 |
-| `PGRST_JWT_ROLE_CLAIM_KEY` | `.pg_role` | `.pg_role`（2026-08-19 已对齐） | 运行态以 `.pg_role` 为准（Logto Custom Token Claims 脚本注入） |
-| `PGRST_OPENAPI_SERVER_PROXY_URI` | `http://localhost:3100` | `http://localhost:3000` | Swagger 展示用 |
-| `PGRST_CORS_ORIGINS` | `*` | `""` | CORS 由 APISIX 全局规则处理；Swagger 浏览器直连拉 spec 需要 |
+| `PGRST_DB_SCHEMAS` | `api_v1_platform`（生产按平面覆写） | `api_v1_platform` | **以 compose 为运行态权威**：生产三平面各自暴露对应 schema |
+| `PGRST_DB_EXTRA_SEARCH_PATH` | `ext` | `ext` | 扩展函数搜索路径 |
+| `PGRST_DB_PRE_REQUEST` | `""`（空） | 无 | **已退役**：token 黑名单/会话吊销交给 Logto（D12），pre-request 清空 |
+| `PGRST_JWT_SECRET` | `${JWKS_JSON}` | `$(JWKS_JSON)` | JWT 验签密钥（`v18.0` 使用 `botan` 提升 ES384 验签性能 ~7.5x） |
+| `PGRST_JWT_ROLE_CLAIM_KEY` | `"$.pg_role"` | `"$$.pg_role"` | **`v18.0` 破坏性变更**：移除 `.pg_role` JSPath，强制 RFC 9535 JSONPath；`postgrest.conf` 须双写 `$$` 防插值 |
+| `PGRST_DB_COUNT_ALLOWED` | `"exact,estimated"` | `"exact, estimated"` | **`v18.0` 破坏性变更**：默认仅 `"exact"`，必须显式允许 `"estimated"` 以适配 APISIX `Prefer` 改写，否则返回 `400 / PGRST130` |
+| `PGRST_OPENAPI_SERVER_PROXY_URI` | `http://localhost:3100`（开发） | `http://localhost:3000` | Swagger 展示用；生产 `PGRST_OPENAPI_MODE=disabled` |
+| `PGRST_CORS_ORIGINS` | `*`（开发） | `""` | CORS 由 APISIX 全局规则处理 |
 
-其他固定项：`max-rows = 1000`、`db-aggregates-enabled = true`、`pre-error-extended = true`（错误带 details/hint）、`db-tx-end = commit`、`log-level = warn`。
+其他固定项：`PGRST_DB_MAX_ROWS=1000`、`PGRST_DB_AGGREGATES_ENABLED=false`、`PGRST_DB_TX_END=commit`、`PGRST_DB_PREPARED_STATEMENTS=true`、`PGRST_DB_CHANNEL_ENABLED=true`、`PGRST_ADMIN_SERVER_PORT=3001`、健康检查 `["CMD", "/bin/postgrest", "--ready"]`（需 `PGRST_SERVER_HOST="0.0.0.0"`，禁止 `!4`）、Prometheus 指标 `pgrst_schema_cache_last_reload_successful`。
 
 ## 鉴权：Authorization: Bearer
 
@@ -54,7 +55,7 @@ curl -H 'Authorization: Bearer <logto-access-token>' \
 
 **Schema 布局（`db/init/02-schemas.sql`）**：`platform`（核心业务：表/函数/触发器/RLS）、`api_v1_platform`（对外暴露层：视图/RPC，027 定稿名）、`ext`（扩展宿主：pgcrypto/pgtap 迁入）、`net`（pg_net 宿主）；`public` 让给 Logto（40 号方案）。
 
-**运行态（compose 为权威）**：`PGRST_DB_SCHEMAS=api_v1_platform`——PostgREST 实际只暴露 `api_v1_platform` 单 schema，`PGRST_DB_EXTRA_SEARCH_PATH=api_v1_platform,platform,ext`（platform 仅供函数解析）。`gateway/postgrest/postgrest.conf` 是**参考文件**（2026-08-19 已对齐运行态：`db-schemas = "api_v1_platform"`、`jwt-role-claim-key = .pg_role`、无 pre-request；sales/inventory schema 未在 02-schemas.sql 创建、对应 URL 路由已于 2026-08-15 退役）。`db/api_v1/` 目录按 `_shared` / `platform` 分域，**当前仅 `platform/` 下有实体 SQL**（44 个 RPC + 29 个视图）。
+**运行态（compose 为权威）**：`PGRST_DB_SCHEMAS=api_v1_platform`（生产按三平面各自覆写），`PGRST_DB_EXTRA_SEARCH_PATH=ext`、`PGRST_JWT_ROLE_CLAIM_KEY="$.pg_role"`、`PGRST_DB_COUNT_ALLOWED="exact,estimated"`。`gateway/postgrest/postgrest.conf` 是**参考文件**（`db-schemas = "api_v1_platform"`、`jwt-role-claim-key = "$$.pg_role"`、`db-count-allowed = "exact, estimated"`）。`db/api_v1/` 目录按 `_shared` / `platform` 分域，**当前仅 `platform/` 下有实体 SQL**。
 
 其中：
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# OmniPG Phase 2 Multi-Node Example (Pigsty v4.7.0 + PG19 + 3-plane)
+# OmniPG Phase 2 Multi-Node Example (Pigsty v4.7.0 + PG19 19.0 + 3-plane)
 # Derived from infra/pigsty.yml.tpl (single source of truth).
 # Multi-node differences:
 #   - Replace RFC 1918 placeholder IPs with actual private VPC IPs.
@@ -77,6 +77,8 @@ all:
         10.0.0.10: { infra_seq: 1 }
       vars:
         grafana_anon_enabled: false
+        # Security advisory (CVE-2026-142621, CVSS 9.2 CRITICAL, fixed in 13.4.1):
+        #   Ensure Grafana >= 13.4.1 and enforce [feature_toggles] sqlExpressions = false in /etc/grafana/grafana.ini.
     etcd:
       hosts:
         10.0.0.10: { etcd_seq: 1 }

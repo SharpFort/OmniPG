@@ -190,7 +190,7 @@ LIMIT=10.0.0.20 bash scripts/deploy-infra.sh gateway production
 | 5 | 软件源可达 | 目标机能访问管理节点 Nginx 本地源（或公网在线安装） |
 | 6 | 防火墙放行 | 按角色收敛开放端口（见 5.4），至少 22 + 角色所需端口 |
 | 7 | 密码/令牌一致 | PG 用户密码、pgBouncer userlist、etcd root、patroni、grafana 等在清单内一致，多机后跨机一致更关键 |
-| 8 | 版本一致 | 全环境 Pigsty 版本锁定（当前 v4.4.0） |
+| 8 | 版本一致 | 全环境 Pigsty 版本锁定（当前 `v4.7.0`） |
 
 ### 4.2 「每台机器必须装 Pigsty 组件吗？其他模块和 Docker 服务呢？」—— 边界澄清
 

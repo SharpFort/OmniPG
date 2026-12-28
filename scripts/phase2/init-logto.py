@@ -199,7 +199,7 @@ def step2_global_role(token):
 
 
 def step3_org_roles(token):
-    """创建组织角色（tenant_admin/editor/viewer）——v1.42 OSS 无组织模板，角色为独立资源
+    """创建组织角色（tenant_admin/editor/viewer）——v1.47.0 OSS 无组织模板，角色为独立资源
     返回失败角色名列表（空 = 全部成功；批次2d前置修复：原实现 POST 失败仍记为已创建）"""
     print("[3] 组织角色...")
     created = []
