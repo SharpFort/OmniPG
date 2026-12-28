@@ -394,7 +394,7 @@ services:
       DB_PASSWORD: dev_password_change_me
       SSL_MODE: disable
       APISIX_ADMIN_URL: http://apisix:9180/apisix/admin/plugin_metadata/authz-casbin
-      APISIX_ADMIN_KEY: edd1c9f034335f136f87ad84b625c8f1
+      APISIX_ADMIN_KEY: <FROM_OPENBAO>
     ports:
       - "8080:8080"
     extra_hosts:

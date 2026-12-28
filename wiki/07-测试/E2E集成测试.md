@@ -20,12 +20,12 @@ E2E 集成测试的唯一入口是 `scripts/e2e-test.sh`（Logto 版），覆盖
 | `BASE_URL` | `http://localhost:9080` | APISIX 网关数据面 |
 | `PGRST_URL` | `http://localhost:3100` | PostgREST（compose 映射 3100:3000） |
 | `LOGTO_URL` | `http://localhost:3001` | Logto Core（OIDC / Management API） |
-| `CLIENT_ID` | `lbrkbi552ndpp22o339p4` | Logto 测试应用 client id |
+| `CLIENT_ID` | `<E2E_CLIENT_ID>` | Logto 测试应用 client id |
 | `REDIRECT_URI` | `http://localhost:5173/auth/callback` | OIDC 回调地址 |
-| `ORG_ID` | `fmr1j72k3htk` | 登录时 consent 的组织 |
+| `ORG_ID` | `<E2E_ORG_ID>` | 登录时 consent 的组织 |
 | `RESOURCE` | `https://default.logto.app/api` | RFC 8707 resource 参数，**必须携带**，否则 Logto 签发 opaque token，APISIX 无法验签 |
-| `E2E_USER` / `E2E_PASSWORD` | `admin` / `Admin@112104` | Logto 登录账号 |
-| `APISIX_ADMIN_KEY` | `edd1c9f034335f136f87ad84b625c8f1` | Admin API 密钥（Phase 0 检查路由用） |
+| `E2E_USER` / `E2E_PASSWORD` | `<E2E_USER>` / `<FROM_OPENBAO>` | Logto 登录账号 |
+| `APISIX_ADMIN_KEY` | `<FROM_OPENBAO>` | Admin API 密钥（Phase 0 检查路由用） |
 | `LOGTO_M2M_APP_ID` / `LOGTO_M2M_SECRET` | 空 | 配置后启用“对账 dry-run”用例（`scripts/phase2/reconcile-logto.py --dry-run`） |
 
 ## 执行流程

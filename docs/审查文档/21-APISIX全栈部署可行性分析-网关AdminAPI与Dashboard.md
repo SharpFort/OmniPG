@@ -77,7 +77,7 @@ deployment:
       - 0.0.0.0/0            # 必须放行 Docker 网段，否则 Dashboard 请求被 403
     admin_key:
       - name: "admin"
-        key: edd1c9f034335f136f87ad84b625c8f1   # ⚠️ 这就是官方示例的默认 key
+        key: <FROM_OPENBAO>   # ⚠️ 必须从 OpenBao 注入（官方示例默认 key 占位）
         role: admin
   etcd:
     host:
@@ -99,7 +99,7 @@ deployment:
 | 5 | **9180 未映射/防火墙未放行** | compose 只映射 9080/9443；或 Pigsty 防火墙端口列表未含 9180 | — |
 | 6 | **Admin Key 不匹配** | Dashboard 首次打开要求填 Admin Key；填错即 "failed to check token" | Dashboard 文档"在 Dashboard 中使用"节 |
 
-> 💡 重要安全提醒：您项目里使用的 `edd1c9f034335f136f87ad84b625c8f1` **就是官方示例的默认 Admin Key**（全网公开、可被猜测）。若开放 9180 到局域网/公网，等于裸奔。启用全栈后**务必更换**。
+> 💡 重要安全提醒：官方示例中的默认 Admin Key（`<FROM_OPENBAO>` 占位处）为全网公开值、可被直接猜测。若开放 9180 到局域网/公网，等于裸奔。启用全栈后**务必更换**。
 
 ### 2.3 现有环境可行性矩阵
 

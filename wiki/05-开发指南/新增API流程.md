@@ -201,13 +201,14 @@ SELECT * FROM api_v1_platform.rpc_set_role_menus(
 | `PGRST_DB_SCHEMAS` | `api_v1_platform`（单 schema，compose 运行态权威） | 暴露的 schema；postgrest.conf 参考文件已对齐（2026-08-19） |
 | `PGRST_DB_EXTRA_SEARCH_PATH` | `api_v1_platform,platform,ext` | 额外搜索路径（运行态） |
 | `PGRST_DB_ANON_ROLE` | `web_anon` | 匿名角色（默认无表权限） |
-| `PGRST_JWT_ROLE_CLAIM_KEY` | `.pg_role` | Logto customizer 注入的 PG 角色 claim |
+| `PGRST_JWT_ROLE_CLAIM_KEY` | `"$.pg_role"` | Logto customizer 注入的 PG 角色 claim（v18.0 强制 JSONPath；`postgrest.conf` 写 `"$$.pg_role"`） |
+| `PGRST_DB_COUNT_ALLOWED` | `"exact,estimated"` | v18.0 默认仅 `exact`，必须允许 `estimated` 适配 APISIX 改写 |
 | `PGRST_JWT_SECRET` | `${JWKS_JSON}` | Logto JWKS 验签 |
 | `PGRST_DB_PRE_REQUEST` | 空（已退役） | 黑名单检查已移除 |
 | `PGRST_MAX_ROWS` | `1000` | 单次最大返回行数 |
 | 宿主端口 | `3100 → 容器 3000` | PostgREST 直连地址 |
 
-> 注① schema：运行态以 `gateway/docker-compose.yml` 为权威（`PGRST_DB_SCHEMAS=api_v1_platform` 单 schema）；`gateway/postgrest/postgrest.conf` 是**参考文件**（2026-08-19 已与运行态对齐：单 schema api_v1_platform、.pg_role）。新增模块时同步 compose `PGRST_DB_SCHEMAS` + `apply-src.sh` 的 `API_MODULES`，改配置后需 `docker compose up -d postgrest` 重建。
+> 注① schema：运行态以 `gateway/docker-compose*.yml` 为权威（`PGRST_DB_SCHEMAS` 按平面配置）；`gateway/postgrest/postgrest.conf` 是**参考文件**（使用 `jwt-role-claim-key = "$$.pg_role"` 与 `db-count-allowed = "exact, estimated"`）。新增模块时同步 compose `PGRST_DB_SCHEMAS` + `apply-src.sh` 的 `API_MODULES`，改配置后需 `docker compose up -d` 重建。
 > 注② JWT 算法：开发环境 HS256（`JWKS_JSON` 对称密钥）；staging/production 指向 Logto JWKS 公钥 RS256（05 文档与 init-apisix-routes.sh 口径；compose 注释与 .env.staging/.production 注释写 ES384——口径不一致，**需以 Logto 实际配置核实**）。
 
 应用 SQL 后验证：

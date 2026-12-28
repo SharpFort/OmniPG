@@ -326,7 +326,7 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-dev_password_change_me}
       SSL_MODE: disable
       APISIX_ADMIN_URL: http://apisix:9180/apisix/admin/plugin_metadata/authz-casbin
-      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-<FROM_OPENBAO>}
     networks:
       - app-net
     depends_on:
@@ -388,7 +388,7 @@ AUTHENTICATOR_PASSWORD=authenticator_dev_pass
 APISIX_HTTP_PORT=9080
 APISIX_HTTPS_PORT=9443
 APISIX_ADMIN_PORT=9180
-APISIX_ADMIN_KEY=edd1c9f034335f136f87ad84b625c8f1
+APISIX_ADMIN_KEY=<FROM_OPENBAO>
 
 # ------------------------------------------------------------------------------
 # PostgREST
@@ -526,7 +526,7 @@ deployment:
       port: 9180
     admin_key:
       - name: admin
-        key: edd1c9f034335f136f87ad84b625c8f1
+        key: <FROM_OPENBAO>
         role: admin
 
   etcd:
@@ -914,7 +914,7 @@ Write-Host ""
 Write-Host "📌 访问地址：" -ForegroundColor Cyan
 Write-Host "  • Swagger UI:    http://localhost:8080"
 Write-Host "  • Casdoor:       http://localhost:8000  (admin/123)"
-Write-Host "  • APISIX Admin:  http://localhost:9180  (edd1c9f034335f136f87ad84b625c8f1)"
+Write-Host "  • APISIX Admin:  http://localhost:9180  (<FROM_OPENBAO>)"
 Write-Host "  • PostgREST:     http://localhost:3000"
 Write-Host "  • APISIX 网关:   http://localhost:9080"
 Write-Host ""

@@ -13,7 +13,7 @@ Logto（签发 JWT；Console :3002 管理）
    ▼
 APISIX :9080（jwt-auth 验签 + 路由/重写 + CORS）
    ▼
-PostgREST :3100（api_v1_platform schema；PGRST_JWT_SECRET=Logto JWKS；DB 角色取 .pg_role）
+PostgREST :3100（v18.0；api_v1_platform schema；PGRST_JWT_SECRET=Logto JWKS；DB 角色取 $.pg_role）
    ▼
 pgBouncer :6432 → PostgreSQL（RLS / has_permission 判定）
 ```
@@ -27,7 +27,7 @@ pgBouncer :6432 → PostgreSQL（RLS / has_permission 判定）
 | 经 APISIX 同源代理 | http://localhost:9080/logto/... | 前端 SDK endpoint，规避 CORS（`init-apisix-routes.sh` 的 logto_proxy 路由） |
 | APISIX JWKS 代理 | http://localhost:9080/.well-known/jwks | 公开路由 → app-logto:3001 |
 
-演示账号：在 Console 创建用户，或参考 `scripts/e2e-test.sh` 头部的默认值（`E2E_USER=admin` / `E2E_PASSWORD=Admin@112104`、`CLIENT_ID=lbrkbi552ndpp22o339p4`、`ORG_ID=fmr1j72k3htk`、`RESOURCE=https://default.logto.app/api`、`REDIRECT_URI=http://localhost:5173/auth/callback`）——它们针对某个具体 Logto 实例，需与你自己的配置一致。
+演示账号：在 Console 创建用户，并按需通过环境变量传入 `scripts/e2e-test.sh` 所需参数（`E2E_USER` / `E2E_PASSWORD`、`CLIENT_ID`、`ORG_ID`、`RESOURCE=https://default.logto.app/api`、`REDIRECT_URI=http://localhost:5173/auth/callback`），需与你自己的 Logto 实例配置一致。
 
 ## 2. 获取 access token（OIDC Authorization Code + PKCE）
 

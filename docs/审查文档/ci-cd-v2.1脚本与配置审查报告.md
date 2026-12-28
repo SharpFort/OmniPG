@@ -224,13 +224,13 @@ bash "$SCRIPT_DIR/deploy-infra.sh" all "$ENV"
 
 | 位置 | Key 值 |
 |:---|:---|
-| `gateway/apisix/config.yaml:13` | `edd1c9f034335f136f87ad84b625c8f1` |
-| `gateway/.env.example:28` | `a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6` |
-| `scripts/setup_apisix.sh:5` | `a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6` |
+| `gateway/apisix/config.yaml:13` | `<APISIX_DEFAULT_EXAMPLE_KEY_REDACTED>` |
+| `gateway/.env.example:28` | `<DEV_ADMIN_KEY_PLACEHOLDER_A>` |
+| `scripts/setup_apisix.sh:5` | `<DEV_ADMIN_KEY_PLACEHOLDER_A>` |
 
 **影响**: `setup_apisix.sh` 用错误的 Key 调用 Admin API → 401 Forbidden → 路由/JWT 插件配置失败。
 
-**修复**: 统一使用 `config.yaml` 中的 `edd1c9f034335f136f87ad84b625c8f1`。
+**修复**: 统一从环境变量 / OpenBao 注入 `<FROM_OPENBAO>`（历史对齐阶段曾暂用 `config.yaml` 默认示例值，现已清理）。
 
 ---
 

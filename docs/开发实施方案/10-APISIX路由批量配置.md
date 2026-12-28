@@ -19,7 +19,7 @@ Invoke-WebRequest -Uri "http://localhost:9080/apisix/status" -UseBasicParsing
 docker exec app-etcd etcdctl endpoint health
 
 # 设置 API Key（已在 08 的 .env 中定义）
-$env:APISIX_ADMIN_KEY = "edd1c9f034335f136f87ad84b625c8f1"
+$env:APISIX_ADMIN_KEY = "<FROM_OPENBAO>"
 ```
 
 ### 1.2 一键配置

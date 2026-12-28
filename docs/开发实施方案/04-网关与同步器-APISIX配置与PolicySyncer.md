@@ -13,7 +13,7 @@
 
 ```bash
 curl -X PUT http://127.0.0.1:9180/apisix/admin/plugin_metadata/authz-casbin \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1" \
+  -H "X-API-KEY: <FROM_OPENBAO>" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "[request_definition]\nr = sub, obj, act\n\n[policy_definition]\np = sub, obj, act\n\n[policy_effect]\ne = some(where (p.eft == allow))\n\n[matchers]\nm = regexMatch(r.sub, \"(^|,)\" + p.sub + \"($|,)\") && keyMatch2(r.obj, p.obj) && r.act == p.act",
@@ -24,7 +24,7 @@ curl -X PUT http://127.0.0.1:9180/apisix/admin/plugin_metadata/authz-casbin \
 **验证：**
 ```bash
 curl http://127.0.0.1:9180/apisix/admin/plugin_metadata/authz-casbin \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1"
+  -H "X-API-KEY: <FROM_OPENBAO>"
 ```
 
 ---
@@ -59,7 +59,7 @@ plugins:
 应用：
 ```bash
 curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/jwks \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1" \
+  -H "X-API-KEY: <FROM_OPENBAO>" \
   -H "Content-Type: application/json" \
   -d @apisix/jwks_route.yaml
 ```
@@ -68,7 +68,7 @@ curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/jwks \
 
 ```bash
 curl -X PUT http://127.0.0.1:9180/apisix/admin/plugin_metadata/jwt-auth \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1" \
+  -H "X-API-KEY: <FROM_OPENBAO>" \
   -H "Content-Type: application/json" \
   -d '{
     "algorithm": "RS256",
@@ -82,7 +82,7 @@ curl -X PUT http://127.0.0.1:9180/apisix/admin/plugin_metadata/jwt-auth \
 
 ```bash
 curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/api-v1 \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1" \
+  -H "X-API-KEY: <FROM_OPENBAO>" \
   -H "Content-Type: application/json" \
   -d '{
     "uri": "/api/v1/*",
@@ -125,7 +125,7 @@ curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/api-v1 \
 
 ```bash
 curl -X PUT http://127.0.0.1:9180/apisix/admin/plugin_configs/1 \
-  -H "X-API-KEY: edd1c9f034335f136f87ad84b625c8f1" \
+  -H "X-API-KEY: <FROM_OPENBAO>" \
   -H "Content-Type: application/json" \
   -d '{
     "plugins": {
@@ -172,7 +172,7 @@ import (
 const (
 	PostgresDSN    = "postgres://app_owner:***@127.0.0.1:${DB_PORT:-5432}/app_db?sslmode=${SSL_MODE:-disable}"
 	ApisixAdminURL = "http://127.0.0.1:9180/apisix/admin/plugin_metadata/authz-casbin"
-	ApisixAdminKey = "edd1c9f034335f136f87ad84b625c8f1"
+	ApisixAdminKey = "<FROM_OPENBAO>"
 	CasbinModelConf = "[request_definition]\nr = sub, obj, act\n\n[policy_definition]\np = sub, obj, act\n\n[policy_effect]\ne = some(where (p.eft == allow))\n\n[matchers]\nm = regexMatch(r.sub, \"(^|,)\" + p.sub + \"($|,)\") && keyMatch2(r.obj, p.obj) && r.act == p.act"
 )
 
@@ -513,7 +513,7 @@ syncer:
     DB_PASSWORD: ${DB_PASSWORD:-dev_password_change_me}
     SSL_MODE: disable
     APISIX_ADMIN_URL: http://apisix:9180/apisix/admin/plugin_metadata/authz-casbin
-    APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}
+    APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-<FROM_OPENBAO>}
   depends_on:
     postgres:
       condition: service_healthy
@@ -535,7 +535,7 @@ export DB_PORT=5432
 export DB_PASSWORD=dev_password_change_me
 export SSL_MODE=disable
 export APISIX_ADMIN_URL=http://127.0.0.1:9180/apisix/admin/plugin_metadata/authz-casbin
-export APISIX_ADMIN_KEY=edd1c9f034335f136f87ad84b625c8f1
+export APISIX_ADMIN_KEY=<FROM_OPENBAO>
 ./policy-syncer
 
 # 或 systemd 服务
